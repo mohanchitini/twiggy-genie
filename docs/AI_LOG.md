@@ -57,4 +57,16 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `pytest backend\tests -v`: **23 passed in 5.03s**.
   - `ruff check backend`: `All checks passed!`.
 
+## 2026-12-24 — Phase 3: Guardrails Engine (`app/guardrails`)
+- **Generated**:
+  - `backend/app/guardrails/errors.py` (structured `GuardrailError` with `code`, `message`, `suggested_next_step`, `details`).
+  - `backend/app/guardrails/constants.py` (7 tracked allergens, synonym map incl. `groundnut`/`moongfali`/`kaju`/`maida`/`lactose`/`soya`/`tofu`/`prawn`/`anda`, defense-in-depth word-boundary dish-name patterns, diet strictness ranks).
+  - `backend/app/guardrails/service.py` (fail-closed allergen & untracked-allergen checks, fail-closed diet checks, tightening-only helpers for diet/allergens/`max_total`, hard `max_total` vs soft `profile.budget` warning, `> 2000` high-value flag, control/bidi/zero-width text sanitizer, allowlist LLM projections excluding restaurant `description`, `guardrail.blocked` DB event logging).
+  - `backend/tests/test_guardrails.py`.
+- **Issues / fixes**: None — all 46 tests and ruff passed on the first run.
+- **Verification**:
+  - `pytest backend\tests -v`: **46 passed in 5.20s**.
+  - `ruff check backend`: `All checks passed!`.
+
+
 
