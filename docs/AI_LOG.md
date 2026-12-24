@@ -23,3 +23,23 @@ Running log of what AI generated, what broke, and how it was fixed.
   - Local environment has **Python 3.13.2** while `AGENTS.md` specifies Python 3.12; kept `requires-python = ">=3.12"` and pinned `3.12` in `backend/.python-version` for Render parity.
   - System Python `pytest-8.4.1` passed all 4 smoke tests (`4 passed, 1 warning in 0.68s`). Warning: `Unknown config option: asyncio_mode` because `pytest-asyncio` is not yet installed globally; `ruff` is also not yet installed. Both are pinned in `backend/requirements-dev.txt` and will be installed in a dedicated `.venv` at the start of Phase 1.
   - Note: in `test_smoke.py`, verified exact pins and `.gitignore` coverage without reading `.env`.
+
+## 2026-12-24 — Phase 1: Environment, Schema, Migration & Idempotent Seed
+- **Environment**:
+  - Initially `py -0` only showed Python 3.13; stopped as instructed. After user installed Python 3.12, verified `-V:3.12`, created `.venv` with `py -3.12 -m venv .venv` (`Python 3.12.10`), kept `backend/.python-version` at `3.12`.
+  - All pinned requirements in `backend/requirements-dev.txt` installed cleanly with zero conflicts or version changes.
+- **Generated**:
+  - `backend/app/config.py` (`pydantic-settings` with `SecretStr` secrets and `normalize_database_url()` converting Neon `postgres://` / `postgresql://` / `postgresql+psycopg2://` URLs to `postgresql+psycopg://`).
+  - `backend/app/db.py` (SQLAlchemy 2 `DeclarativeBase` with naming conventions, Neon-friendly pool settings: `pool_pre_ping=True`, `pool_size=3`, `max_overflow=5`, `pool_recycle=240`).
+  - `backend/app/models.py` (14 core tables: `users`, `profiles`, `tokens`, `restaurants`, `dishes`, `carts`, `cart_items`, `confirmations`, `orders`, `order_items`, `order_status_history`, `chat_sessions`, `messages`, `events`; NO `group_carts`/`group_members`; `spice_level` `0..5`, `price_band` `1..4`, conversation-scoped tightening fields on `chat_sessions`).
+  - `backend/alembic.ini`, `backend/alembic/env.py`, `backend/alembic/script.py.mako`, `backend/alembic/versions/0001_initial_schema.py`.
+  - `backend/app/commerce/seed.py` (batched `on_conflict_do_update` upsert supporting Postgres and SQLite, preserving `R001`–`R120` and `D0001`–`D3000`).
+  - `backend/tests/test_db_seed.py` (URL normalization, migration up/down, no group-cart tables, double-seed idempotency, DB check constraints).
+- **What broke & how it was fixed**:
+  - Initial `ruff check` flagged 3 import-sorting errors (ruff treated `alembic` as first-party due to the local `backend/alembic/` folder) and 2 lines > 100 chars in `0001_initial_schema.py`. Added `known-first-party = ["app"]` and `known-third-party = ["alembic"]` to `pyproject.toml`, and wrapped the 2 check constraint lines.
+  - `pytest` emitted a `pytest-asyncio` deprecation warning (`asyncio_default_fixture_loop_scope` unset) and Alembic warned about missing `path_separator = os`. Added both config settings cleanly.
+- **Verification**:
+  - `pytest`: **12 passed in 3.67s**, 0 warnings.
+  - `ruff check backend`: `All checks passed!`.
+  - Neon Postgres: migrated `-> 0001_initial_schema`; ran `python -m app.commerce.seed` twice → `restaurants=120, dishes=3000` both times; verified `spice_level=0` count (`430`), `R001`, `D0001`, and absence of `group_carts`/`group_members`.
+
