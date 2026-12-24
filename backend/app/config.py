@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     # Database
     database_url: SecretStr = Field(default=SecretStr(""))
+    test_database_url: SecretStr = Field(default=SecretStr(""))
 
     # Auth & security
     token_ttl_hours: int = 24

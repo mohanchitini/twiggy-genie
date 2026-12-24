@@ -68,5 +68,20 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `pytest backend\tests -v`: **46 passed in 5.20s**.
   - `ruff check backend`: `All checks passed!`.
 
+## 2026-12-24 — Phase 4: Commerce Service, REST API, Simulator & Postgres Confirmation Tests
+- **DB safety**: Verified `TEST_DATABASE_URL` in `.env` is a distinct Neon Postgres branch (`same_host: False`, `postgresql+psycopg`). Updated `conftest.py` to load `TEST_DATABASE_URL` safely via `Settings` and provide session-scoped `pg_engine`/`pg_session_factory` guarded by `assert_safe_test_db()`.
+- **Generated**:
+  - `backend/app/commerce/{errors,utils,simulator,schemas,service,router}.py` (haversine ETA, IST `open_hours` parser incl. `18:00-02:00` wraparound, `ENFORCE_OPEN_HOURS=false` default while always blocking `is_open=False`, allowlisted search/menu omitting descriptions, single-restaurant cart with tightening-only constraints persisted even when emptied, row-locked `SELECT ... FOR UPDATE` confirmation/`place_order` transaction, high-value `> Rs 2,000` extra confirmation, restart-safe DB-timestamp simulator, cancel only in `PLACED`/`ACCEPTED`).
+  - Wired `commerce_router` and background simulator task into `backend/app/main.py`.
+  - `backend/tests/test_commerce.py` and `backend/tests/test_confirmation_postgres.py` (including concurrent double `place_order` with `ThreadPoolExecutor` + `Barrier(2)` on real Postgres).
+- **What broke & how it was fixed**:
+  - Initial `test_order_lifecycle_simulator_cancel_and_isolation` failed because the test mutated `next_transition_at` to `now - 100s` (earlier than `PLACED.changed_at`), sorting `PLACED` last in `status_history`; fixed test to advance the simulator clock forward (`now=utcnow() + timedelta(seconds=120)`).
+  - Fixed 2 `B008` ruff warnings (`Query` defaults) and 1 line > 100 chars in `simulator.py`.
+  - Hit one transient Neon network blip on a rerun; retrying `test_confirmation_postgres.py` passed all 5 Postgres tests (`5 passed in 43.72s`).
+- **Verification**:
+  - SQLite/REST/unit suite: **51 passed**; Neon Postgres test-branch suite (`test_confirmation_postgres.py`): **5 passed in 43.72s** (total **56/56**).
+  - `ruff check backend`: `All checks passed!`.
+
+
 
 

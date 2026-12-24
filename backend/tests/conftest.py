@@ -51,6 +51,13 @@ def _get_prod_database_url_raw() -> str:
     return get_settings().database_url.get_secret_value()
 
 
+def _get_test_database_url_raw() -> str:
+    env_val = os.environ.get("TEST_DATABASE_URL")
+    if env_val is not None and env_val.strip():
+        return env_val.strip()
+    return get_settings().test_database_url.get_secret_value().strip()
+
+
 def make_alembic_config(db_url: str) -> Config:
     backend_dir = Path(__file__).resolve().parents[1]
     cfg = Config(str(backend_dir / "alembic.ini"))
@@ -62,22 +69,43 @@ def make_alembic_config(db_url: str) -> Config:
 @pytest.fixture(scope="session", autouse=True)
 def _verify_test_database_is_isolated() -> None:
     """Guardrail executed once per test session before any DB fixtures run."""
-    configured_test_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    configured_test_url = _get_test_database_url_raw()
     if configured_test_url:
         assert_safe_test_db(configured_test_url, _get_prod_database_url_raw())
 
 
 @pytest.fixture()
 def test_db_url(tmp_path: Path) -> str:
-    """Return an isolated test DB URL, never equal to DATABASE_URL."""
-    configured = os.environ.get("TEST_DATABASE_URL", "").strip()
-    url = (
-        normalize_database_url(configured)
-        if configured
-        else f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
-    )
-    assert_safe_test_db(url, _get_prod_database_url_raw())
-    return url
+    """Return an isolated local SQLite DB URL for fast unit tests."""
+    return f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+
+
+@pytest.fixture(scope="session")
+def pg_engine() -> Generator[Engine, None, None]:
+    """Session-scoped Postgres engine backed strictly by TEST_DATABASE_URL (Neon test branch)."""
+    raw_test_url = _get_test_database_url_raw()
+    if not raw_test_url:
+        pytest.skip("TEST_DATABASE_URL is not configured.")
+    assert_safe_test_db(raw_test_url, _get_prod_database_url_raw())
+    url = normalize_database_url(raw_test_url)
+    if not url.startswith("postgresql"):
+        pytest.skip("TEST_DATABASE_URL is not a PostgreSQL URL.")
+
+    command.upgrade(make_alembic_config(url), "head")
+    engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
+    try:
+        from app.commerce.seed import seed_database
+
+        with Session(engine) as session:
+            seed_database(session)
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def pg_session_factory(pg_engine: Engine) -> sessionmaker[Session]:
+    return sessionmaker(bind=pg_engine, autoflush=False, expire_on_commit=False)
 
 
 @pytest.fixture()

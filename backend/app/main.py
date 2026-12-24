@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.router import router as auth_router
+from app.commerce.router import router as commerce_router
+from app.commerce.simulator import simulator_controller
 from app.config import get_settings
+from app.db import get_session_factory
 
 
 def create_app(*, start_background_tasks: bool = True) -> FastAPI:
@@ -17,7 +21,20 @@ def create_app(*, start_background_tasks: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
+        sim_task: asyncio.Task[None] | None = None
+        if start_background_tasks:
+            sim_task = asyncio.create_task(
+                simulator_controller.run_loop(get_session_factory())
+            )
+        try:
+            yield
+        finally:
+            if sim_task is not None:
+                sim_task.cancel()
+                try:
+                    await sim_task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(
         title="Twiggy Genie API",
@@ -38,6 +55,7 @@ def create_app(*, start_background_tasks: bool = True) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(auth_router)
+    app.include_router(commerce_router)
     return app
 
 
