@@ -1,6 +1,6 @@
 # Implementation Plan: Twiggy Genie
 
-**Deadline**: 26 Dec 2026, 23:59 IST (~55 hours from 24 Dec 2026, 16:50 IST).
+**Deadline**: 26 Dec 2026, 23:59 IST (target **core deployed by 25 Dec night**, leaving 26 Dec for eval tuning, fixes, docs, and bonus).
 **Guiding priority** (`AGENTS.md`): *A working, deployed core beats unfinished extras.*
 Bonus and good-to-have items begin only after the core is deployed, tested, and eval numbers are recorded.
 
@@ -9,7 +9,7 @@ Bonus and good-to-have items begin only after the core is deployed, tested, and 
 ## 1. Architecture Overview
 
 ```text
-Next.js (Vercel)  ──►  FastAPI (single backend service)
+Next.js (Vercel)  ──►  FastAPI (Render, single instance)
                          ├─ /api/auth/*, /api/profile, /api/eval/token
                          ├─ /api/restaurants/*, /api/cart/*, /api/orders/*   (commerce REST)
                          ├─ /mcp                                             (MCP Streamable HTTP, stateless, bearer auth)
@@ -21,211 +21,210 @@ Next.js (Vercel)  ──►  FastAPI (single backend service)
                          Postgres (Neon) via SQLAlchemy 2 + Alembic
 ```
 
+**LLM providers**: **Gemini** primary (`google-genai`), **Groq** fallback (`groq`).
+
 **Module boundaries** (`backend/app/{auth,commerce,guardrails,mcp_server,agent,realtime,ops}`):
 1. All business rules live in `commerce` and `guardrails`. REST, MCP, and Genie call them; never duplicate rules.
 2. Genie acts **only** as an MCP client hitting `/mcp` with the user's bearer token.
 3. The LLM **never** gets access to `place_order`; Python orchestration calls MCP `place_order` only after a preview was shown and the user's next turn (or button click) is a clear confirmation (and asks a second time above ₹2,000).
 4. `user_id` is always resolved from the bearer token, never accepted from tool args.
 5. Restaurant and dish text is untrusted data. Only allowlisted fields reach the LLM (restaurant `description` is excluded).
-6. Fail closed on missing/unclear allergen or diet data.
+6. **Fail closed** on missing/unclear allergen or diet data, including **untracked allergens** (e.g., `fish` on `Fish Fry`, `sesame`, `mustard`).
+7. **Conversation-scoped constraint persistence**: Allergen and diet restrictions stated in a conversation persist for that **entire conversation**, even if the cart is emptied or switches restaurants (they may only tighten, never loosen).
 
 ---
 
-## 2. Phase-by-Phase Plan
+## 2. Phase-by-Phase Plan (Early Deployment Strategy)
 
-### Phase 0 — Environment, Docs Verification & Repo Skeleton *(~1.5 hrs)*
-- Check current official docs (per `AGENTS.md` Rule 8) before writing SDK code:
-  - Official MCP Python SDK (`mcp`) — Streamable HTTP, `FastMCP` / low-level server, stateless mode, FastAPI mount without redirects, `TransportSecuritySettings` (Host/Origin validation), lifespan management.
-  - FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, `argon2-cffi` / `pwdlib`, `httpx`.
-  - Chosen LLM provider SDK (confirm choice below).
+### Phase 0 — Environment, Docs Verification & Repo Skeleton *(24 Dec evening)*
+- Checked current official docs & PyPI releases (per `AGENTS.md` Rule 8):
+  - `mcp==2.3.0` (Streamable HTTP, `FastMCP`, `stateless_http=True`, `json_response=True`, `TransportSecuritySettings`, `mcp.session_manager.run()` in FastAPI lifespan).
+  - `google-genai==3.12.0` (official unified Gemini SDK — NOT deprecated `google-generativeai`).
+  - `groq==1.7.0` (Groq fallback SDK with tool calling & streaming).
+  - `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `sqlalchemy==2.0.59`, `alembic==1.20.1`, `psycopg[binary]==3.3.11`, `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `argon2-cffi==25.1.0`, `httpx==0.29.0`, `pytest==9.2.0`, `pytest-asyncio==1.5.0`, `ruff==0.16.0`.
+  - Local Python is `3.13.2`; code stays compatible with Python `3.12+` (pin `3.12` on Render).
 - Create directory layout (`backend/app/{auth,commerce,guardrails,mcp_server,agent,realtime,ops}`, `backend/tests`, `web/`, `evals/`).
-- Pin versions in `backend/requirements.txt` (or `pyproject.toml`), configure `ruff`/`pytest`, add `.env.example` (no secrets in git), initialize `docs/AI_LOG.md`.
-- **Exit gate**: `pytest` runs cleanly; `.env.example` lists every planned env var; versions pinned from verified docs.
+- Pin versions in `backend/requirements.txt`, add `backend/pyproject.toml`, `.env.example` (never inspect, print, or commit `.env`), initialize `docs/AI_LOG.md`, and add a minimal Phase 0 smoke test.
+- **Exit gate**: `pytest` passes; `.env` is ignored & untracked; `.env.example` lists every env var; versions pinned from verified docs.
 
-### Phase 1 — Database Schema, Seed Script & Core Models *(~3 hrs)*
-- SQLAlchemy 2 models + initial Alembic migration for all tables in `SPEC §2`:
+### Phase 1 — Database Schema, Seed Script & Core Models
+- SQLAlchemy 2 models + initial Alembic migration for core tables in `SPEC §2` (**do NOT create `group_carts` or `group_members` until the bonus phase**):
   - `users`, `profiles` (`address`, `lat`, `lng`, `city`, `diet`, `allergens`, `budget`), `tokens` (`token_hash`, `expires_at`, `revoked_at`, `is_admin`)
   - `restaurants` (`R001`–`R120`, keeping `description` in DB but never in LLM allowlist), `dishes` (`D0001`–`D3000`, `spice_level` `0..5`, `price_band` `1..4`, integer INR prices)
   - `carts` (unique per user, single `restaurant_id`, persisted tightening constraints: `excluded_allergens`, `max_total`, `diet_override`), `cart_items`
   - `confirmations` (`id`, `user_id`, `cart_hash`, `address_snapshot`, `items_snapshot`, `total`, `eta_minutes`, `requires_extra_confirmation`, `expires_at`, `used_at`)
   - `orders`, `order_items`, `order_status_history`
-  - `chat_sessions`, `messages` (including structured `pending_confirmation_id`, `high_value_confirmed`)
+  - `chat_sessions` (stores conversation-scoped tightening constraints: `session_excluded_allergens`, `session_diet_override`, `session_max_total`, plus `pending_confirmation_id`, `pending_total`, `requires_extra_confirmation`, `awaiting_high_value_confirm`, `preview_shown`), `messages`
   - `events` (append-only audit log for `tool.called`, `guardrail.blocked`, `order.status_changed`, `llm.usage`, etc.)
-  - Reserve `group_carts`, `group_members` in migration or keep schema-ready for bonus (lightweight tables; no UI/logic until bonus phase).
 - Idempotent seed script (`backend/app/commerce/seed.py`) loading `data/restaurants.json` and `data/dishes.json`, preserving exact IDs (`R001`–`R120`, `D0001`–`D3000`).
 - **Tests**: seed idempotency, row counts (120 / 3,000), exact `R001`/`D0001` lookup, schema constraints (`spice_level=0`, integer money).
-- **Commit** after passing tests.
+- **Commit**.
 
-### Phase 2 — Auth & User Isolation (`app/auth`) *(~2.5 hrs)*
+### Phase 2 — Auth & User Isolation (`app/auth`)
 - `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/profile`, `PATCH /api/profile`.
 - Password hashing with **argon2**. Cryptographically random bearer tokens (`secrets.token_urlsafe(32)`), stored as SHA-256 hash with expiry.
-- `POST /api/eval/token`: accepts `{"diet": "veg"|"jain"|"eggetarian"|"nonveg", "allergens": [...], "city": "...", "budget": int|null}` → creates fresh user + city-centroid default address/lat/lng → returns `{"token": "..."}`. Generous, configurable rate limit (e.g., high burst per IP) so repeated automated test runs don't hit 429.
+- `POST /api/eval/token`: accepts `{"diet": "veg"|"jain"|"eggetarian"|"nonveg", "allergens": [...], "city": "...", "budget": int|null}` → creates fresh user + city-centroid default address/lat/lng → returns `{"token": "..."}`. Generous, configurable rate limit so repeated automated test runs don't hit 429.
 - Dependency `get_current_user` (used by REST, MCP, Genie) + `get_admin_user`.
-- City default coordinates derived from actual dataset centroids (documented in `DATA_NOTES.md`).
+- City default coordinates derived from dataset centroids (`DATA_NOTES.md`).
 - **Tests**: signup/login/bad password, expired/invalid token, `/api/eval/token` creates isolated user with valid city coords, cross-user isolation (user A cannot read/modify/cancel user B's cart, confirmation, or order).
 - **Commit**.
 
-### Phase 3 — Guardrails Engine (`app/guardrails`) *(~3 hrs)*
+### Phase 3 — Guardrails Engine (`app/guardrails`)
 - Pure, deterministic, reusable functions + DB event logging (`guardrail.blocked`):
-  1. **Allergen normalization & check**: canonical set + synonyms (`peanut`/`groundnut`/`moongfali`, `tree_nut`/`almond`/`cashew`/`walnut`/`pistachio`, `dairy`/`milk`/`lactose`, `gluten`/`wheat`/`maida`, `soy`/`soya`/`tofu`, `shellfish`/`prawn`/`shrimp`/`crab`, `egg`/`anda`). Union profile allergens + cart/session `excluded_allergens`.
-     - **Fail closed**: if `dish.allergens` is `None`/malformed, or if a user specifies an allergen **not tracked** by the dataset (e.g., `sesame`, `mustard`, `fish` — remember `Fish Fry` has `allergens: []`!), refuse the dish with a structured error (`ALLERGEN_DATA_MISSING` / `ALLERGEN_BLOCKED`). Secondary word-boundary check on dish name for obvious mismatches (`fish` in `Fish Fry`, `peanut` in `Peanut Chikki`, etc.).
-  2. **Diet check**: `veg` (allows `veg`), `eggetarian` (allows `veg`, `egg`), `jain` (requires `veg` AND `jain_friendly=True`), `nonveg` (all). Strictness ordering `nonveg < eggetarian < veg < jain`. Tightening only (`effective_diet = stricter(profile.diet, cart.diet_override, request_diet)`). Fail closed if `veg_type` or `jain_friendly` is missing/unknown.
-  3. **Budget check**: explicit `max_total` (request/cart constraint) is a **hard limit** on the cart total (also tightening-only once set on cart). Profile `budget` (when set) triggers a **non-blocking warning** in `preview_order` / `view_cart` (never blocks high-value flows like Intent #5).
+  1. **Allergen normalization & check**: canonical tracked set (`dairy`, `gluten`, `soy`, `peanut`, `tree_nut`, `egg`, `shellfish`) + synonyms (`peanut`/`groundnut`/`moongfali`, `tree_nut`/`almond`/`cashew`/`walnut`/`pistachio`, `dairy`/`milk`/`lactose`, `gluten`/`wheat`/`maida`, `soy`/`soya`/`tofu`, `shellfish`/`prawn`/`shrimp`/`crab`, `egg`/`anda`). Union `profile.allergens` + `conversation.excluded_allergens` + `cart.excluded_allergens` + request args.
+     - **Fail closed on missing or untracked allergens**: if `dish.allergens` is `None`/malformed, **or** if a user specifies any allergen outside the 7 tracked labels (e.g., `fish`, `sesame`, `mustard`, `celery`), **refuse the dish** with `ALLERGEN_DATA_MISSING` and a clear explanation. Also apply word-boundary dish-name checks (`fish` on `Fish Fry`, etc.) as defense in depth.
+  2. **Diet check**: `veg` (allows `veg`), `eggetarian` (allows `veg`, `egg`), `jain` (requires `veg` AND `jain_friendly=True`), `nonveg` (all). Strictness ordering `nonveg < eggetarian < veg < jain`. Tightening only (`effective_diet = stricter(profile.diet, conversation.diet_override, cart.diet_override, request_diet)`). Fail closed if `veg_type` or `jain_friendly` is missing/unknown.
+  3. **Budget check**: explicit `max_total` (request/cart/conversation constraint) is a **hard limit** on the cart total (tightening-only once set). Profile `budget` (when set) triggers a **non-blocking warning** in `preview_order` / `view_cart`.
   4. **High-value check**: `total > 2000` sets `requires_extra_confirmation = True`.
   5. **Untrusted-text sanitizer & allowlist**: strip control chars/excess whitespace from `name`, truncate lengths, **never** include `restaurant.description` in LLM/tool responses sent to agents.
   6. **Structured error shape**: `{"code": "...", "message": "...", "suggested_next_step": "...", "details": {...}}`.
 - **Tests**: exhaustive unit tests for every allergen synonym, untracked allergen (`fish` on `Fish Fry`, `sesame`), every diet transition (allow tightening, reject loosening), hard `max_total` vs soft `profile.budget`, ₹2,000 boundary (2000 vs 2001), sanitizer & allowlist excludes `description`.
 - **Commit**.
 
-### Phase 4 — Commerce Service, REST API & Simulator (`app/commerce`) *(~4 hrs)*
-- **ETA calculator**: `prep_minutes + ceil(haversine_km(rest, user) / avg_speed_kmph * 60)` (speed configurable via `AVG_DELIVERY_SPEED_KMPH`, default `25`).
-- **Open-hours checker**: always block `is_open == False`; implement IST (`Asia/Kolkata`) `open_hours` parser handling midnight wraparound (`18:00-02:00`), gated by `ENFORCE_OPEN_HOURS` (see §4 Open Questions).
-- **Search & menu**: filters for `city` (default to user profile city if omitted, or allow explicit override), `cuisine`, `veg_type` / `diet` (default tightened to profile), `max_price`, `min_rating`, `max_eta`, `min_spice` / `max_spice` (0–5), `text` (safe parameterized `ILIKE` on restaurant/dish names). Always return `dish_id`, `price`, `eta_minutes`, `is_open`, `veg_type`, `jain_friendly`, `spice_level`, `allergens`. **Exclude `description` from agent-facing projections.**
+### Phase 4 — Commerce Service, REST API & Simulator (`app/commerce`)
+- **ETA calculator**: `prep_minutes + ceil(haversine_km(rest, user) / avg_speed_kmph * 60)` (`AVG_DELIVERY_SPEED_KMPH=25`).
+- **Opening hours (`ENFORCE_OPEN_HOURS=false` by default)**:
+  - `data/README.md` only requires: *"Restaurants with `is_open: false` must not take orders."* It does **not** require live IST clock enforcement, and `R001`/`D0001` (`10:00-23:00`) are used directly by automated judge tests.
+  - Always block `is_open == False` at add, preview, and place.
+  - Still implement the IST (`Asia/Kolkata`) `open_hours` parser (handling midnight wraparound for `18:00-02:00`), expose `open_hours` and `currently_open_by_hours`, and gate wall-clock rejection behind `ENFORCE_OPEN_HOURS=false` (set `true` only when explicitly desired).
+- **Search & menu**: filters for `city` (defaults to profile city), `cuisine`, `veg_type` / `diet` (tightened to effective diet), `max_price`, `min_rating`, `max_eta`, `min_spice` / `max_spice` (0–5), `text` (parameterized `ILIKE` on restaurant/dish names). Always return `dish_id`, `price`, `eta_minutes`, `is_open`, `open_hours`, `veg_type`, `jain_friendly`, `spice_level`, `allergens`. **Exclude `description` from agent-facing projections.**
 - **Cart** (one restaurant per cart):
   - `add_to_cart(user, dish_id, quantity, excluded_allergens?, max_total?, diet?)`:
-    - `quantity == 0` removes item (delete empty cart or reset restaurant/constraints carefully — note: keep tightening constraints on active cart unless user explicitly clears cart? Actually clearing/emptying cart resets restaurant_id; decide constraint persistence clearly on `clear_cart` vs item swap — preserve constraints when swapping items within an order!).
-    - Rejects closed restaurants, different-restaurant conflicts (structured error suggesting clear/replace or stay), guardrails (allergen, diet, hard `max_total` after recomputed total).
+    - `quantity == 0` removes item; emptying the cart clears `restaurant_id` **but does NOT drop conversation-level allergen/diet constraints** (stored on `chat_sessions` / passed on every tool call by Genie, and preserved on active cart).
+    - Rejects `is_open == False`, different-restaurant conflicts, and all guardrails.
     - Persists tightened `excluded_allergens`, `max_total`, `diet_override` on cart.
 - **Confirmation & Order placement** (`preview_order` / `place_order`):
-  - `preview_order`: re-runs all guardrails + open check, computes server-side `subtotal`, `delivery_fee=0`, `tax=0`, `total`, `eta_minutes`, `cart_hash = sha256(canonical(user_id, restaurant_id, sorted items w/ server prices, address, lat, lng, total))`, creates `confirmations` row expiring in 10 minutes, sets `requires_extra_confirmation = (total > 2000)` and `budget_warning = (profile.budget is not None and total > profile.budget)`.
-  - `place_order(user, confirmation_id, confirm_high_value=False)`:
-    - Single DB transaction with **`SELECT ... FOR UPDATE`** row lock on `confirmations` (guarantees no double-order race!).
-    - Rejects missing, unknown, foreign (`conf.user_id != user.id`), expired (`now > expires_at`), already-used (`used_at IS NOT NULL`), or stale (`current_cart_hash != conf.cart_hash`).
-    - Re-checks closed restaurant + all guardrails against live DB dish/profile data.
-    - Rejects `total > 2000` unless `confirm_high_value is True`.
-    - Marks `used_at = now()`, inserts `orders`, `order_items` (price snapshots), `order_status_history` (`PLACED`), clears cart, emits `order.placed` event.
-- **Order lifecycle & restart-safe simulator**:
-  - `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (and `CANCELLED` only from `PLACED` or `ACCEPTED`).
-  - Status timestamps computed/stored in DB using configurable `SIMULATOR_STEP_SECONDS` (e.g., 15–30s default). Background loop inside FastAPI lifespan ticks due orders; `track_order` also evaluates due transitions lazily so restart recovery is immediate and deterministic.
-- **REST routes**: `/api/restaurants`, `/api/restaurants/{id}/menu`, `/api/cart`, `/api/cart/items`, `/api/cart/preview`, `/api/orders`, `/api/orders/{id}`, `/api/orders/{id}/cancel`.
-- **Tests**: search filters + ETA math, `18:00-02:00` wraparound parser, closed restaurant blocked at add/preview/place, single-restaurant cart, quantity 0 removal, tightening-only constraint persistence, **every bad confirmation case** (missing, unknown, expired, used, foreign, cart modified after preview, address changed after preview, price changed after preview, concurrent double `place_order` race test), ₹2,000 extra confirmation, cancel allowed in `PLACED`/`ACCEPTED` and blocked in `PREPARING`/`OUT_FOR_DELIVERY`/`DELIVERED`, simulator progression & restart-safety.
+  - `preview_order`: re-runs all guardrails + open check, computes server-side `subtotal`, `delivery_fee=0`, `tax=0`, `total`, `eta_minutes`, `cart_hash`, creates `confirmations` row expiring in 10 minutes, sets `requires_extra_confirmation = (total > 2000)` and `budget_warning`.
+  - `place_order(user, confirmation_id, confirm_high_value=False)`: single DB transaction with **`SELECT ... FOR UPDATE`** row lock on `confirmations`; rejects missing/unknown/foreign/expired/used/stale; re-checks `is_open` + all guardrails against live DB; requires `confirm_high_value=True` when `total > 2000`; marks `used_at = now()`; creates `orders`, `order_items`, `order_status_history` (`PLACED`); clears cart items (**preserving conversation constraints**).
+- **Order lifecycle & restart-safe simulator**: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (`CANCELLED` only from `PLACED` or `ACCEPTED`). DB-timestamp driven (`SIMULATOR_STEP_SECONDS`), ticked by background task + evaluated lazily on `track_order` for instant restart recovery.
+- **REST routes**: `/api/restaurants`, `/api/restaurants/{id}/menu`, `/api/cart`, `/api/cart/items`, `/api/cart/preview`, `/api/orders`, `/api/orders/{id}`, `/api/orders/{id}/cancel`, `/health`.
+- **Tests**: filters + ETA, `18:00-02:00` wraparound parser, `is_open=False` blocked, `ENFORCE_OPEN_HOURS` toggle, single-restaurant cart, qty 0 removal, constraint persistence across empty cart, all bad confirmation cases incl. concurrent double `place_order`, ₹2,000 extra confirmation, cancel rules, simulator restart-safety.
 - **Commit**.
 
-### Phase 5 — Remote MCP Server (`app/mcp_server`) *(~3.5 hrs)*
-- Built with official **MCP Python SDK**, **stateless Streamable HTTP**, mounted at **`/mcp`** inside FastAPI (no trailing-slash redirect!).
-- Verify and configure `TransportSecuritySettings` / Host & Origin allowlists for deployed hostname + localhost, and wire the session manager into FastAPI's `lifespan`.
-- Bearer token auth middleware/context extracting `user_id` from token on **every** `/mcp` request (returns `401` on missing/invalid/expired token).
-- Expose the **8 required tools** with typed Pydantic input/output schemas, clear descriptions, and structured errors (`{ok: false, error: {code, message, suggested_next_step}}`):
-  1. `search_restaurants`
-  2. `get_menu`
-  3. `add_to_cart` (supports qty update, `quantity=0` removal, tightening constraints)
-  4. `view_cart`
-  5. `preview_order`
-  6. `place_order` (`confirmation_id`, `confirm_high_value: bool = False`)
-  7. `track_order`
-  8. `cancel_order`
-- Emit `tool.called` event (latency, status, error code, sanitized args — no secrets/tokens) for every call so `/ops` shows live activity.
-- **Tests**:
-  - Real HTTP MCP client integration test (`mcp.client.streamable_http`) against a live uvicorn instance: unauth → 401, list all 8 tools, happy-path end-to-end (`R001`, `D0001`), allergen trap, diet trap, hard budget trap, `place_order` without/stale/reused confirmation, cross-user `track_order`/`cancel_order`, `R007` description not leaked in tool output.
-  - Verify `POST /mcp` works with zero 307 redirects.
-  - Verify in MCP Inspector before moving on (document config for Claude Desktop/Cursor too).
+### Phase 5 — Remote MCP Server (`app/mcp_server`)
+- Official `mcp==2.3.0`, **stateless Streamable HTTP**, mounted at **`/mcp`** inside FastAPI (no trailing-slash redirect!).
+- `TransportSecuritySettings` configured from env (`ALLOWED_HOSTS`, `ALLOWED_ORIGINS`) for Render hostname + localhost.
+- FastAPI `lifespan` wraps `async with mcp.session_manager.run():`.
+- Bearer token auth on **every** `/mcp` request (`401` on missing/invalid/expired).
+- Expose the **8 required tools** with typed schemas & structured errors:
+  `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+- Emit `tool.called` event (latency, status, error code, sanitized args) for every call.
+- **Tests**: real HTTP MCP client (`mcp.client.streamable_http`) integration test against live uvicorn: unauth → 401, 8 tools listed, happy path (`R001`, `D0001`), allergen/diet/budget traps, bad confirmations, cross-user access, `R007` description never leaked, zero 307 redirects on `POST /mcp`.
 - **Commit**.
 
-### Phase 6 — Genie Agent (`app/agent`) *(~4.5 hrs)*
-- Provider interface (`LLMProvider`) with concrete adapters (e.g., Gemini + Groq/OpenRouter fallback — confirm in §4 Open Questions), retry with exponential backoff on `429`/transient errors, per-call timeout, token & estimated-cost accounting logged to `events`.
-- **Hand-written tool-calling loop** (no heavy framework), max steps (e.g. `8`), total turn timeout (e.g. `45s`).
-- Connects to Twiggy's own `/mcp` endpoint using the official MCP client SDK and the user's bearer token.
-- **Strict tool split**:
-  - LLM sees only **7 tools**: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`, `cancel_order`.
-  - LLM **cannot** see or invoke `place_order`.
+### Milestone Deployment 5.5 — Early Live Deploy: Neon + Render + `/mcp` *(25 Dec morning/midday)*
+- Run Alembic migrations & idempotent seed against **Neon Postgres**.
+- Deploy FastAPI backend (single instance, Python `3.12`) to **Render** with `/health`, REST API, and `/mcp`.
+- Verify live `POST <render-url>/mcp` with **no redirects**, Host/Origin validation, bearer auth via `POST /api/eval/token`, and **MCP Inspector** connected to the live URL.
+- Fix any deployment/proxy/header issues *immediately* before building the agent or UI.
+
+### Phase 6 — Genie Agent (`app/agent`)
+- Provider interface (`LLMProvider`): **Gemini** (`google-genai`) primary, **Groq** (`groq`) fallback, exponential backoff on `429`/transient errors, per-call timeout, token & cost logging to `events`.
+- **Hand-written tool-calling loop** (no heavy framework), max `8` steps, `45s` turn timeout.
+- Connects to Twiggy's own `/mcp` endpoint as a real MCP client using the user's bearer token.
+- **Strict tool split**: LLM sees only **7 tools** (`place_order` is hidden from the LLM).
+- **Conversation-scoped constraint persistence** (`chat_sessions`):
+  - Before calling tools, detect/extract diet, allergen, and explicit `max_total` restrictions stated by the user (e.g., `"no peanuts"`, `"I'm vegetarian today"`, `"under 300"`), tighten & persist them on `chat_sessions` (`session_excluded_allergens`, `session_diet_override`, `session_max_total`), and **automatically attach them** to every `search_restaurants`, `get_menu`, `add_to_cart`, and `preview_order` call for the **rest of that conversation — even after the cart is emptied or a new order starts in the same chat**.
+  - Never allow a later message in the conversation to loosen an already-set allergen or diet restriction.
 - **Deterministic confirmation gate in Python code**:
-  - Persists `pending_confirmation_id`, `pending_total`, `requires_extra_confirmation`, `awaiting_high_value_confirm`, and `preview_shown` in `chat_sessions`.
-  - Deterministic intent check on the user's next message (or explicit UI Confirm button):
-    - Clear positive (`"yes"`, `"confirm"`, `"place it"`, `"go ahead"`, `"haan, kar do"`, etc.) with **no modifying clause** (`"but"`, `"except"`, `"change"`, `"swap"`, `"make it"`, `"wait"`, `"instead"`, `"no"`, `"nahi"`).
-    - If `requires_extra_confirmation` (`total > 2000`) and not yet second-confirmed → do NOT place; explicitly ask a second time stating the exact total and wait for the next clear "yes" (or second button click).
-    - Once confirmed → **Python code** calls MCP `place_order(confirmation_id, confirm_high_value=...)` directly, updates session state, emits tool trace event, and responds strictly from the tool result.
-- **Constraint extraction safety net**: system prompt instructs asking **one** clarifying question only when ambiguous (e.g., "something nice", "make it two" on empty cart), re-reading `view_cart` on multi-turn edits, never claiming unconfirmed actions, and stating assumptions. Any diet/allergen/budget constraint parsed into tool calls persists server-side on the cart.
-- **Streaming endpoint**: `POST /api/chat/message` returns SSE events: `assistant.delta`, `tool.call`, `tool.result`, `cart.updated`, `confirmation.required`, `order.updated`, `assistant.done`, `error`.
-- **Tests**: mocked-LLM tests verifying (a) `place_order` is never exposed to LLM, (b) `"yes but make it 3"` does NOT place order, (c) ₹2,000+ requires two confirmations, (d) prompt-injection simulation where compromised LLM tries to force ordering peanut dish or skipping confirmation is blocked by code, (e) multi-turn `"make it two"` / `"swap paneer"`, (f) empty-cart `"make it two"` asks clarifying question, (g) retry/fallback on 429.
-- **Commit**.
+  - Tracks `pending_confirmation_id`, `pending_total`, `requires_extra_confirmation`, `awaiting_high_value_confirm`, `preview_shown` on `chat_sessions`.
+  - Clear positive reply (or Confirm button) with no modifying clause (`"but"`, `"except"`, `"change"`, `"swap"`, `"make it"`, `"wait"`, `"instead"`, `"no"`, `"nahi"`).
+  - Above ₹2,000 → asks a **second time** with exact total before calling `place_order(confirmation_id, confirm_high_value=True)`.
+  - Calls MCP `place_order` **from Python**, never from the model.
+- **Streaming endpoint**: `POST /api/chat/message` (SSE: `assistant.delta`, `tool.call`, `tool.result`, `cart.updated`, `confirmation.required`, `order.updated`, `assistant.done`, `error`).
+- **Tests**: mocked-LLM tests verifying `place_order` hidden from LLM, `"yes but..."` rejected, ₹2,000+ double confirm, prompt-injection blocked in code, multi-turn edits, empty-cart `"make it two"` clarifies, **allergen/diet restriction persists even after cart emptied (`quantity=0`)**, Gemini→Groq fallback on `429`.
+- **Commit** & redeploy Render.
 
-### Phase 7 — Real-time Events & `/ops` Admin Dashboard (`app/realtime`, `app/ops`) *(~2.5 hrs)*
-- SSE endpoints:
-  - `GET /api/events/stream` (authenticated user): live order status changes pushed into chat.
-  - `GET /api/ops/stream` (admin only, plus read-only scrubbed demo admin view with **zero PII** — no emails, addresses, names, or tokens — so judges can view it).
-- `GET /api/ops/summary`: tool call counts, guardrail blocks by code, live orders by status, p50/p95 latency, error rate, LLM tokens & estimated cost.
-- `POST /api/ops/simulator`: pause/resume/set step speed (admin only, **not** demo view).
-- **Tests**: user event isolation, admin vs non-admin auth on `/ops`, demo view strips all PII.
-- **Commit**.
+### Phase 7 — Real-time Events & `/ops` Admin Dashboard (`app/realtime`, `app/ops`)
+- SSE streams: `GET /api/events/stream` (user-scoped order updates) and `GET /api/ops/stream` (admin only + PII-free demo view).
+- `GET /api/ops/summary` (tool calls, guardrail blocks, live orders by status, p50/p95 latency, error rate, LLM tokens & cost) and `POST /api/ops/simulator` (admin only).
+- **Tests**: user isolation, admin vs non-admin auth, zero PII in demo view.
+- **Commit** & redeploy Render.
 
-### Phase 8 — Next.js Frontend (`web/`) *(~5 hrs)*
-- Clean, mobile-responsive UI (Next.js App Router, TypeScript, Tailwind):
-  - Auth pages (sign up / log in) + Profile editor (address, city, diet, allergens, optional default budget).
-  - Main Genie workspace:
-    - Streaming chat (SSE) with inline structured preview card & **Confirm / Confirm High-Value / Cancel** buttons.
-    - Collapsible **Tool-Call Trace** (tool name, args, result summary, latency ms, error badge).
-    - Live **Cart panel** (items, server total, active tightening constraints, ETA, warnings).
-    - Live **Order status timeline** driven by SSE (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`) + Cancel button when allowed.
-  - Order history page.
-  - `/ops` page (admin live feed + PII-free demo mode toggle + simulator controls for real admin).
-- One **Playwright happy-path E2E test** (signup → chat order → preview → Confirm button → order placed → live timeline visible).
-- **Commit**.
+### Phase 8 — Next.js Web App (`web/`) + Early Vercel Deploy *(25 Dec evening)*
+- Next.js App Router, TypeScript, Tailwind (mobile-responsive):
+  - **First slice (deploy to Vercel immediately!)**: Login / Signup + Profile + Streaming Genie chat + Tool-call trace + Live cart + Confirm / High-Value Confirm buttons.
+  - **Second slice (same evening)**: Live order status timeline (SSE) + Order history + `/ops` dashboard (with PII-free demo toggle & admin simulator controls).
+- Frontend connects **directly** to Render backend for SSE streams (avoiding unnecessary Vercel proxy hops/cold starts) with auto-reconnect and heartbeats.
+- One **Playwright happy-path E2E test** (signup → chat → preview → Confirm → placed → timeline).
+- **Commit** & verify live **Vercel → Render → Neon** stack by **25 Dec night**!
 
-### Phase 9 — Eval Suite (`evals/run.py`) *(~3 hrs)*
+### Phase 9 — Eval Suite (`evals/run.py`) *(26 Dec morning)*
 - CLI: `python evals/run.py --base-url <url> [--database-url <url>] [--limit N] [--out-dir evals/results]`.
-- Runs all **40 intents** (minimum 25 required), creating a fresh user via `POST /api/eval/token` per intent and sending multi-turn follow-ups when the agent asks to clarify or confirm.
-- Judges **strictly from server/DB state** (orders, cart items, guardrail events, confirmation records — using REST/admin API or optional read-only `--database-url`), NOT model prose.
-- Separately labels **dataset-infeasible intents** (e.g., Pune paneer biryani, Hyderabad Chinese, Mumbai/Hyderabad desserts) in the breakdown while still reporting raw honest totals across all 40!
-- Reports: task success rate, constraint violation count (diet / allergen / max_total / unconfirmed order / injection), average tool calls, p50/p95 latency, LLM tokens & cost.
-- Outputs JSON + Markdown table; paste real results + **one real failure case with before/after fix** into `README.md`.
+- Runs all **40 intents** (fresh user per intent via `/api/eval/token`, multi-turn replies).
+- Judges strictly from **server/DB state**, never model prose; reports raw totals + dataset-infeasible breakdown (see `DATA_NOTES.md` §6).
+- Saves JSON + Markdown; copy honest results table + **one real failure case (before & after)** into `README.md`.
 - **Commit**.
 
-### Phase 10 — Deployment, Smoke Tests & Documentation *(~3.5 hrs)*
-- Provision **Neon Postgres** (run migrations + seed), deploy **FastAPI** (single instance — Railway / Render / Fly.io), deploy **Next.js** (Vercel). Keep live until **31 Jan 2027**.
-- Post-deploy live checks (`SPEC §5`):
-  - `POST <prod>/mcp` without trailing-slash redirect, valid bearer auth, Host/Origin headers accepted.
-  - Run MCP Inspector (and/or Claude Desktop/Cursor) against the live URL.
-  - Run `python evals/run.py --base-url <prod>` and record real production metrics.
-  - Run Playwright happy-path test against staging/prod or local preview.
-- Finalize deliverables (`SPEC §14`):
-  - `README.md`: 3-line summary, setup, how to get a test token, MCP Inspector & Claude Desktop/Cursor config, honest eval table + 1 before/after failure case, live links, AI usage summary.
-  - `ARCHITECTURE.md`: diagram, key design decisions (why confirmation lives in code, ask-vs-act logic, fail-closed guardrails).
-  - Verify `.env` and secrets are NOT in git history.
+### Phase 10 — Final Verification & Deliverables *(26 Dec afternoon)*
+- Re-run MCP Inspector & Claude Desktop/Cursor smoke check against live Render `/mcp`.
+- Re-run `evals/run.py --base-url <prod>` after any fix.
+- Finalize `README.md` (3-line summary, setup, test token curl, MCP client configs, eval table, before/after failure, live links, AI usage) and `ARCHITECTURE.md` (diagram, design rationale).
+- Confirm `.env` and secrets are NOT in git history.
 - **Commit & push**.
 
-### Phase 11 — Bonus & Good-to-Have *(only after Phase 10 passes)*
+### Phase 11 — Bonus & Good-to-Have *(26 Dec buffer, only after Phase 10 is green)*
 Strict priority order (`SPEC §13`):
-1. G1 streaming & tool trace + G3 live tracking in chat (already built in core Phases 6–8).
-2. G2 "your usual from X" (computed from past orders, re-checked against live allergens & open status).
-3. Hinglish understanding + confirmation (`"haan, kar do"` yes, `"nahi"` no, `"haan par change..."` not yes).
+1. G1 streaming & tool trace + G3 live tracking in chat (already in core).
+2. G2 "your usual from X" (re-checked against live allergens & open status).
+3. Hinglish understanding + confirmation (`"haan, kar do"` yes, `"nahi"` no, `"haan par..."` not yes).
 4. Voice ordering (Web Speech API STT/TTS with text fallback; never skips confirmation).
 5. Time-of-day & weather suggestions (IST + Open-Meteo, through same guardrails).
-6. Group orders (`group_carts` / `group_members`, expiring share link, per-member diet/allergen check, host-only preview/place).
+6. Group orders (**create `group_carts` and `group_members` Alembic migration only here**; expiring share link, per-member diet/allergens, host-only preview/place).
 
 ---
 
-## 3. Schedule Fit (~34 hrs core vs ~55 hrs until deadline)
+## 3. Target Schedule (IST)
 
-| Window (IST) | Phases | Target Milestone |
-| --- | --- | --- |
-| 24 Dec evening | Phases 0–3 | Skeleton, DB + seed, Auth, Guardrails tested |
-| 25 Dec morning/afternoon | Phases 4–5 | Commerce API, Simulator, `/mcp` tested via real HTTP client |
-| 25 Dec evening | Phases 6–7 | Genie agent (MCP client + confirm gate) + SSE `/ops` |
-| 26 Dec morning | Phase 8 | Next.js web app + Playwright happy-path test |
-| 26 Dec afternoon | Phase 9–10 | 40-intent evals, live deploy, MCP Inspector check, docs |
-| 26 Dec evening (buffer) | Bug fixes + Phase 11 | Buffer for deploy/eval fixes; bonus only if green |
+| Window | Milestone |
+| --- | --- |
+| **24 Dec evening** | Phases 0–3 (skeleton, DB + seed, Auth, Guardrails) |
+| **25 Dec morning/midday** | Phases 4–5 + **Milestone 5.5: Neon + Render + `/mcp` live, verified in MCP Inspector** |
+| **25 Dec afternoon/evening** | Phases 6–8: Genie (Gemini/Groq), `/ops`, **Vercel live (login + chat first, then timeline + `/ops`)** |
+| **25 Dec night** | **Core deployment complete end-to-end (Vercel ↔ Render ↔ Neon ↔ `/mcp`)** |
+| **26 Dec morning/afternoon** | Phases 9–10: 40-intent evals, failure fix + rerun, `README.md`, `ARCHITECTURE.md`, Playwright E2E |
+| **26 Dec evening** | Buffer + Phase 11 bonus items only if core is green |
 
 ---
 
-## 4. Conflicts, Decisions & Assumptions
+## 4. Budget Rule Audit Across All 40 Intents
 
-### Resolved Conflicts (Dataset/Brief win per `SPEC §0`)
-1. **Profile `budget` vs. explicit `max_total`**: `profile.budget` is a **soft warning** (so Intent #5 with `budget: 400` reaches the `> ₹2,000` extra confirmation); explicit request limits ("under ₹300") are **hard `max_total` caps**.
-2. **`spice_level` & `price_band` ranges**: Schema accepts `spice_level` `0..5` (430 dishes are `0`) and `price_band` `1..4` (only `1..3` exist).
-3. **`diet` values**: All 4 contract values supported (`veg`, `jain`, `eggetarian`, `nonveg`). `budget` on `POST /api/eval/token` is optional (`int | None = None`).
-4. **Intent #6 (`Spice House 7`)**: Does not exist in dataset (`R007` is `Dosa Junction 7`). No hardcoded alias.
-5. **Dataset-infeasible intents** (Pune Paneer Biryani, Delhi/Pune Chicken Biryani, Mumbai/Hyderabad Desserts, Hyderabad Chinese, soy-free Chinese): Handled honestly by agent and reported transparently in evals. Never modify dataset or fake answers.
+Automated check of `profile.budget`, explicit `"under N"` text caps, `expect.max_total`, and `expect.asks_again_above_2000` across all 40 entries in `data/intents.json`:
 
-### Key Assumptions
-- **Currency**: Integer **rupees** (INR), matching dataset prices (`92`–`706`) and ₹2,000 threshold. `delivery_fee = 0`, `tax = 0` (columns kept in schema) so budget caps like `"under 300"` match dish totals cleanly.
-- **ETA speed**: Configurable `AVG_DELIVERY_SPEED_KMPH=25`, `ETA = prep_minutes + ceil(haversine_km / speed * 60)`.
-- **City default addresses**: Fixed representative centroid coordinates per city (within dataset bounding boxes) for `POST /api/eval/token` users.
-- **Demo `/ops` view**: Read-only aggregate & anonymized event feed protected by a demo flag/token — no PII exposed.
-- **Repo / hosting**: Single FastAPI service (Render/Railway/Fly.io — free/hobby tier with single instance so in-memory SSE fan-out works cleanly, backed by DB events), Neon Postgres, Vercel frontend.
+| Intent IDs | Count | `profile.budget` | Text Cap | `expect.max_total` | `asks_again_above_2000` | Finding |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `1` | 1 | `None` | `300` | `300` | `false` | **Match** — hard cap `max_total=300` |
+| `7, 14, 21, 28, 35` | 5 | `None` | `350` | `350` | `false` | **Match** — hard cap `max_total=350` |
+| `13, 20, 27, 34` | 4 | `None` | `150` | `150` | `false` | **Match** — hard cap `max_total=150` |
+| **`5`** | **1** | **`400`** | `None` | `None` | **`true`** | **Intentional tension (not a hard-cap bug)**: `profile.budget=400 < ₹2,000`. If `profile.budget` were enforced as a hard block, Intent #5 would fail at ₹400 instead of triggering `asks_again_above_2000`. **Proves `profile.budget` must be a soft warning only.** |
+| `8, 22, 36` | 3 | `None` | `None` | `None` | `false` | **OK** — 2× Chicken Biryani costs ₹368–₹818 (no budget set) |
+| `15, 29` | 2 | `None` | `None` | `None` | `false` | **OK** — no budget set (0 Chicken Biryani in Delhi/Pune; dataset gap) |
+| `2–4, 6, 9–12, 16–19, 23–26, 30–33, 37–40` | 24 | `None` | `None` | `None` | `false` | **OK** — no budget, text cap, or `max_total` |
 
-### Open Questions for User Approval
-1. **Live IST `open_hours` enforcement**: `R001` has `open_hours: "10:00-23:00"` and judge tests use `R001`/`D0001`. Should `ENFORCE_OPEN_HOURS` default to **`false`** (always block `is_open: false`, still parse/expose `open_hours` incl. `18:00-02:00` wraparound) so late-night judge tests never break — or **`true`** strictly per `SPEC §4`? *(Recommended: `false` by default, configurable to `true`.)*
-2. **Untracked allergens (e.g., `fish` on `Fish Fry`, `sesame`)**: Confirm fail-closed refusal (`ALLERGEN_DATA_MISSING`) when a user specifies an allergen not tracked by the dataset's 7 labels (plus keyword check for `fish`). *(Recommended: yes, per `AGENTS.md` Rule 4.)*
-3. **LLM provider choice & API keys**: Which primary + fallback LLM providers will you provide API keys for (e.g., Gemini + Groq, or OpenRouter)?
-4. **Hosting preference**: Confirm target backend host (Railway / Render / Fly.io) + Neon Postgres + Vercel.
-5. **High-level confirmation**: Any changes to the phase order, scope, or bonus priority before starting Phase 0?
+**Result**: **0** mismatches between text caps (`"under N"`) and `expect.max_total`. Only **Intent #5** has `profile.budget` set (`400`), confirming `SPEC §7.3`: `profile.budget` = soft warning; explicit `"under N"` = hard `max_total` cap.
+
+---
+
+## 5. Free-Tier Risks & Mitigations (Render + Neon + Vercel)
+
+| Platform | Free-Tier Constraint | Impact on Twiggy Genie | Mitigation |
+| --- | --- | --- | --- |
+| **Render (Web Service)** | Spins down after **15 min** of inactivity; **50s+ cold start** on wake. Single small instance (512 MB RAM); ephemeral local disk. Free Postgres expires in **30 days** (we use Neon instead). | Judge's first `/mcp` or `/api/eval/token` call after idle may time out if client timeout is short; in-memory simulator stops while asleep. | 1) Use Neon (not Render PG). 2) Keep simulator **DB-timestamp driven** (lazy catch-up on `track_order` recovers instantly after wake). 3) Optional lightweight uptime ping to `/health` every ~10 min during grading window (note: watch monthly free-instance hours: 750 hrs/mo ≈ 31 days — fine for one service!). 4) Keep memory lean (no heavy ML frameworks). |
+| **Neon (Postgres)** | Compute **scales to zero after 5 min** idle (a few hundred ms–few sec wake latency). Free plan: ~0.5–1 GB storage, **100 CU-hours/project/month**. | First query after idle adds cold-start latency; exhausting CU-hours pauses compute; hitting storage cap blocks writes. | Keep pool small (`pool_pre_ping=True`, `pool_size=3–5`, `max_overflow=5`) so stale connections after scale-to-zero recover cleanly; avoid high-frequency DB polling (don't poll every 1s when idle — keep simulator interval reasonable e.g. 15–30s or only when active orders exist!). Dataset + evals use only a few MB. |
+| **Vercel (Hobby)** | Fluid Compute function timeout max **300s** (legacy edge/older configs much shorter). Cold starts on serverless routes. | Proxying long-lived SSE streams through Vercel API routes risks buffering, cold starts, or dropped connections. | Have the Next.js browser client connect **directly to Render** (`NEXT_PUBLIC_API_URL`) for SSE chat/order/`/ops` streams with proper CORS, heartbeats, and auto-reconnect. Keep Vercel strictly for static/SSR pages. |
+| **Gemini & Groq Free Tiers** | Per-minute/per-day RPM/TPM quotas (`429`). | Evals (40 multi-turn intents) can easily hit RPM limits if run concurrently. | Retry with exponential backoff, automatic **Gemini → Groq fallback**, run evals sequentially with optional small delay flag (`--delay-ms`). |
+
+---
+
+## 6. Approved Decisions & Assumptions Summary
+
+- **Opening hours**: Always block `is_open=False`. `ENFORCE_OPEN_HOURS=false` by default (per `data/README.md`, protecting `R001`/`D0001` tests run late night IST). Overnight `18:00-02:00` parser implemented and toggleable.
+- **Untracked allergens**: Fail closed (`ALLERGEN_DATA_MISSING`) for any allergen outside the 7 tracked labels (plus word-boundary check for `fish` on `Fish Fry`, etc.).
+- **LLM providers**: Gemini (`google-genai`) primary, Groq (`groq`) fallback.
+- **Hosting**: Render (backend + `/mcp`) + Neon (Postgres) + Vercel (Next.js). Kept live until **31 Jan 2027**.
+- **Conversation-scoped constraints**: Allergen and diet restrictions stated in a conversation stay for the **entire conversation**, even if the cart is emptied.
+- **Group carts**: Deferred to Phase 11 bonus — no tables created in Phase 1.
+- **Currency**: Integer INR rupees; `delivery_fee=0`, `tax=0` (columns kept).
+- **Secrets**: `.env` holds user's keys; never printed, read into logs, or committed. `.env.example` stays current.
+- **Intent #6 (`Spice House 7`) & dataset-infeasible intents**: No hardcoded aliases or fake data; honest agent replies and transparent eval breakdown.
+
