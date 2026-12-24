@@ -3,31 +3,57 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.router import router as auth_router
 from app.commerce.router import router as commerce_router
 from app.commerce.simulator import simulator_controller
 from app.config import get_settings
 from app.db import get_session_factory
+from app.mcp_server.server import build_mcp_asgi_app, build_mcp_server
 
 
-def create_app(*, start_background_tasks: bool = True) -> FastAPI:
+def create_app(
+    *,
+    start_background_tasks: bool = True,
+    mount_mcp: bool = True,
+    session_factory_getter: Callable[[], sessionmaker[Session]] = get_session_factory,
+    mcp_allowed_hosts: list[str] | None = None,
+    mcp_allowed_origins: list[str] | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
+    mcp_server = build_mcp_server() if mount_mcp else None
+    mcp_app = (
+        build_mcp_asgi_app(
+            mcp_server,
+            session_factory_getter=session_factory_getter,
+            allowed_hosts=mcp_allowed_hosts,
+            allowed_origins=mcp_allowed_origins,
+            mcp_path="/mcp",
+        )
+        if mcp_server is not None
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         sim_task: asyncio.Task[None] | None = None
         if start_background_tasks:
             sim_task = asyncio.create_task(
-                simulator_controller.run_loop(get_session_factory())
+                simulator_controller.run_loop(session_factory_getter())
             )
         try:
-            yield
+            if mcp_server is not None:
+                async with mcp_server.session_manager.run():
+                    yield
+            else:
+                yield
         finally:
             if sim_task is not None:
                 sim_task.cancel()
@@ -39,7 +65,7 @@ def create_app(*, start_background_tasks: bool = True) -> FastAPI:
     app = FastAPI(
         title="Twiggy Genie API",
         version="0.1.0",
-        lifespan=lifespan if start_background_tasks else None,
+        lifespan=lifespan if (start_background_tasks or mcp_server is not None) else None,
     )
 
     app.add_middleware(
@@ -56,6 +82,11 @@ def create_app(*, start_background_tasks: bool = True) -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(commerce_router)
+
+    # Mount MCP sub-app last at "/" so POST /mcp matches directly with no 307 redirect.
+    if mcp_app is not None:
+        app.mount("/", mcp_app)
+
     return app
 
 

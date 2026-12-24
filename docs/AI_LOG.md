@@ -82,6 +82,21 @@ Running log of what AI generated, what broke, and how it was fixed.
   - SQLite/REST/unit suite: **51 passed**; Neon Postgres test-branch suite (`test_confirmation_postgres.py`): **5 passed in 43.72s** (total **56/56**).
   - `ruff check backend`: `All checks passed!`.
 
+## 2026-12-24 — Phase 5: Stateless Streamable HTTP MCP Server (`app/mcp_server`)
+- **Generated**:
+  - `backend/app/mcp_server/server.py` (8 typed tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`; zero `user_id` args; ASGI `MCPBearerAuthMiddleware` resolving bearer token on every `/mcp` request; `TransportSecuritySettings` driven by `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`; `tool.called` audit event logging with sanitized args).
+  - Updated `backend/app/main.py` to initialize `MCPServer`, run `mcp_server.session_manager.run()` in FastAPI `lifespan`, and mount the sub-app last at `/` so `POST /mcp` matches with zero redirects.
+  - `backend/tests/test_mcp.py` (real uvicorn server + `httpx` no-redirect/auth/Host header checks + official `mcp.client.streamable_http` end-to-end tests covering all 8 tools, allergen/diet/budget traps, bad/reused confirmations, cross-user isolation, and `R007` injection exclusion).
+- **What broke & how it was fixed (`mcp==2.3.0` API differences)**:
+  - `fastmcp` does not exist in `mcp==2.3.0`; used `from mcp.server.mcpserver import MCPServer` and passed `stateless_http=True`, `json_response=True`, `transport_security=...` to `streamable_http_app()`.
+  - `streamable_http_client()` uses `httpx2.AsyncClient` and yields a 2-tuple `(read, write)` instead of a 3-tuple.
+  - `Tool.inputSchema` is renamed to `Tool.input_schema` (updated `parse_tool_result` to check `structured_content` first, then `structuredContent`).
+  - `conftest.py`'s `fastapi_app` passed `mount_mcp=False` so `test_admin_dependency_enforces_is_admin` could dynamically mount `/_test_admin_only` without colliding with the catch-all `/` MCP mount.
+- **Verification**:
+  - `pytest` (Phase 5 MCP + local suite): **53 passed in 11.27s** (all 5 real-HTTP MCP checks passed, incl. no 307 redirect on `POST /mcp`, Render `Host` accepted, evil `Host` → `421`). Combined with Phase 4's 5 Neon Postgres tests: **58/58**.
+  - `ruff check backend`: `All checks passed!`.
+
+
 
 
 

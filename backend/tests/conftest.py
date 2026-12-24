@@ -133,7 +133,7 @@ def db_session(db_engine: Engine) -> Generator[Session, None, None]:
 @pytest.fixture()
 def fastapi_app(db_engine: Engine):
     factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
-    app = create_app(start_background_tasks=False)
+    app = create_app(start_background_tasks=False, mount_mcp=False)
 
     def _override_get_db() -> Generator[Session, None, None]:
         session = factory()
