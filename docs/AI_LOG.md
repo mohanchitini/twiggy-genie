@@ -43,3 +43,18 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `ruff check backend`: `All checks passed!`.
   - Neon Postgres: migrated `-> 0001_initial_schema`; ran `python -m app.commerce.seed` twice → `restaurants=120, dishes=3000` both times; verified `spice_level=0` count (`430`), `R001`, `D0001`, and absence of `group_carts`/`group_members`.
 
+## 2026-12-24 — Phase 2: Test DB Safety Guard & Auth (`app/auth`)
+- **DB safety audit & guard**:
+  - Confirmed `test_db_seed.py` and `test_smoke.py` never touch `DATABASE_URL` (all migrations/downgrades run strictly on `tmp_path` SQLite files).
+  - Added `backend/tests/conftest.py` with `assert_safe_test_db()` refusing to run if `TEST_DATABASE_URL` (normalized) matches `DATABASE_URL` (host + db name), plus isolated `test_db_url`/`db_engine`/`db_session`/`fastapi_app` fixtures.
+- **Generated**:
+  - `backend/app/auth/{constants,security,schemas,service,dependencies,router}.py` (argon2id password hashing, SHA-256 hashed random bearer tokens with expiry & revocation, sliding-window rate limiter, 6-city centroid defaults, signup/login/logout, profile GET/PATCH, `POST /api/eval/token`, `get_current_user`, `get_admin_user`, ownership-scoped order lookup).
+  - `backend/app/main.py` (minimal FastAPI entrypoint with `/health`, CORS, auth router).
+  - `backend/tests/test_auth.py`.
+- **What broke & how it was fixed**:
+  - `TestClient` / `asyncio.run` hung indefinitely inside the Windows sandbox because loopback self-pipe socket creation is blocked there; verified outside sandbox (`1.31s` diagnostic).
+- **Verification**:
+  - `pytest backend\tests -v`: **23 passed in 5.03s**.
+  - `ruff check backend`: `All checks passed!`.
+
+
