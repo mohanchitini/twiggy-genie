@@ -195,3 +195,23 @@ def test_pg_concurrent_double_place_order_serializes_with_row_lock(
             select(func.count()).select_from(Order).where(Order.confirmation_id == conf_id)
         )
         assert order_count == 1
+
+
+def test_pg_cancel_order_with_row_lock(
+    pg_engine: Engine, pg_session_factory: sessionmaker[Session]
+) -> None:
+    """Regression test: cancel_order must not combine FOR UPDATE with outer-join joinedload."""
+    from app.commerce.service import cancel_order
+
+    assert pg_engine.dialect.name == "postgresql"
+    uid = _fresh_pg_user(pg_session_factory)
+    with pg_session_factory() as s:
+        user = s.get(User, uid)
+        assert user is not None
+        add_to_cart(s, user, "D0001", 1)
+        prev = preview_order(s, user)
+        order = place_order(s, user, prev["confirmation_id"])
+        cancelled = cancel_order(s, user, order["order_id"])
+        assert cancelled["status"] == "CANCELLED"
+        assert cancelled["can_cancel"] is False
+

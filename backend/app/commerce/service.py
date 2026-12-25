@@ -1138,9 +1138,9 @@ def list_orders(session: Session, user: User, limit: int = 25) -> list[dict[str,
 
 def cancel_order(session: Session, user: User, order_id: str) -> dict[str, Any]:
     """Cancel an order owned by user.id only when in PLACED or ACCEPTED state."""
+    # Lock the orders row WITHOUT joinedload: Postgres forbids FOR UPDATE on outer joins.
     order = session.scalar(
         select(Order)
-        .options(joinedload(Order.items), joinedload(Order.status_history))
         .where(Order.id == order_id.strip(), Order.user_id == user.id)
         .with_for_update()
     )
