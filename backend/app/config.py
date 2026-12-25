@@ -58,15 +58,17 @@ class Settings(BaseSettings):
     confirmation_ttl_minutes: int = 10
     high_value_threshold: int = 2000
 
-    # MCP transport security
+    # MCP transport security & internal agent MCP target
     mcp_allowed_hosts: str = "localhost:*,127.0.0.1:*"
     mcp_allowed_origins: str = "http://localhost:*,http://127.0.0.1:*"
+    mcp_self_url: str = ""
+    port: int = 8000
 
     # LLM providers (Gemini primary, Groq fallback)
     gemini_api_key: SecretStr = Field(default=SecretStr(""))
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     groq_api_key: SecretStr = Field(default=SecretStr(""))
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     llm_timeout_seconds: int = 20
     agent_max_steps: int = 8
     agent_turn_timeout_seconds: int = 45
@@ -77,6 +79,13 @@ class Settings(BaseSettings):
     def get_database_url(self) -> str:
         """Return the normalized SQLAlchemy database URL without logging it."""
         return normalize_database_url(self.database_url.get_secret_value())
+
+    def get_mcp_self_url(self) -> str:
+        """Return the /mcp URL Genie calls as an MCP client (local or Render)."""
+        explicit = self.mcp_self_url.strip()
+        if explicit:
+            return explicit
+        return f"http://127.0.0.1:{self.port}/mcp"
 
     @property
     def mcp_allowed_hosts_list(self) -> list[str]:

@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.agent.router import router as chat_router
 from app.auth.router import router as auth_router
 from app.commerce.router import router as commerce_router
 from app.commerce.simulator import simulator_controller
@@ -82,6 +83,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(commerce_router)
+    app.include_router(chat_router)
 
     # Mount MCP sub-app last at "/" so POST /mcp matches directly with no 307 redirect.
     if mcp_app is not None:

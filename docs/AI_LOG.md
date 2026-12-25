@@ -96,6 +96,28 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `pytest` (Phase 5 MCP + local suite): **53 passed in 11.27s** (all 5 real-HTTP MCP checks passed, incl. no 307 redirect on `POST /mcp`, Render `Host` accepted, evil `Host` → `421`). Combined with Phase 4's 5 Neon Postgres tests: **58/58**.
   - `ruff check backend`: `All checks passed!`.
 
+## 2026-12-25 — Phase 6: Genie Agent (`app/agent`)
+- **Models & SDK check**:
+  - Updated defaults in `backend/app/config.py` and `.env.example` to `GEMINI_MODEL=gemini-3.5-flash-lite`, `GROQ_MODEL=openai/gpt-oss-120b`, and added `MCP_SELF_URL` (auto-defaults to `http://127.0.0.1:{PORT}/mcp`).
+  - Inspected `google-genai==3.12.0` (`FunctionDeclaration.parameters_json_schema`, `AutomaticFunctionCallingConfig(disable=True)`, preserving `candidate.content` for thought signatures, reading text parts directly to avoid SDK warnings) and `groq==1.7.0` (`AsyncGroq` OpenAI-compatible tool calling).
+  - Ran real tool-calling smoke calls against both providers using keys from `.env` (never printed): both returned valid `search_restaurants` tool calls (`gemini-3.5-flash-lite` usage 82/25; `openai/gpt-oss-120b` usage 143/97 + final reply).
+- **Generated**:
+  - `backend/app/agent/constraints.py` (deterministic conversation-scoped extractor & tightening-only persistence onto `chat_sessions` + automatic injection into MCP calls so restrictions survive even after cart is emptied).
+  - `backend/app/agent/confirmation.py` (strict confirmation classifier rejecting any modifying clause like `"yes but remove one"` or digits/questions; accepts clean English/Hinglish yes/no).
+  - `backend/app/agent/providers.py` (`GeminiProvider`, `GroqProvider`, `FallbackLLMProvider` with 429 retry/backoff, timeout, token/cost estimation).
+  - `backend/app/agent/mcp_client.py` (real `streamable_http_client` over `httpx2`; strips `place_order` from LLM tools and blocks direct model calls with `TOOL_NOT_ALLOWED`).
+  - `backend/app/agent/orchestrator.py` (manual tool-calling loop, max 8 steps, 45s turn timeout, Python confirmation gate with double-confirmation above `Rs 2,000`, `llm.usage` event logging).
+  - `backend/app/agent/router.py` (session CRUD + SSE `POST /api/chat/message` + `POST /api/chat/sessions/{id}/confirm`), wired into `backend/app/main.py`.
+  - `backend/tests/test_agent.py`.
+- **What broke & how it was fixed**:
+  - `ruff` flagged 2 duplicate items (`problem`, `thanks`) in `_STOP_NOUNS` and 5 lines > 100 chars; cleaned up.
+  - Real transcript observation (logged honestly for later prompt/eval tuning): in the ambiguous `"something nice"` Delhi turn, `gemini-3.5-flash-lite` asked one clarifying question cleanly, but mislabeled `Dosa Cafe 21` (a `North Indian`/non-street-food name mismatch in dataset) as `"South Indian street food"`.
+- **Verification**:
+  - `pytest` (local suite incl. `test_agent.py` against live local `/mcp`): **72 passed in 51.34s**.
+  - `ruff check backend`: `All checks passed!`.
+  - Captured 5 real live transcripts via `gemini-3.5-flash-lite` + real `/mcp` server (spicy under 300, `"make it two"` both blocked over cap & succeeding cleanly, `"yes but remove one"` with `0` DB orders, ambiguous `"something nice"`, peanut allergy trap on `R007`).
+
+
 
 
 
