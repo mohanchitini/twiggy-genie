@@ -117,6 +117,21 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `ruff check backend`: `All checks passed!`.
   - Captured 5 real live transcripts via `gemini-3.5-flash-lite` + real `/mcp` server (spicy under 300, `"make it two"` both blocked over cap & succeeding cleanly, `"yes but remove one"` with `0` DB orders, ambiguous `"something nice"`, peanut allergy trap on `R007`).
 
+## 2026-12-25 — Live Render Test, Postgres Fix & Phase 8 Web App (`web/`)
+- **Live Render API check (`https://twiggy-genie-api-ai57.onrender.com`)**:
+  - Fresh eval user search → `get_menu` → `add_to_cart` → `preview_order` (`cnf_...`, Rs 286) → `confirm` → `order.updated` (`ord_...`, `PLACED`) → `GET /api/orders` succeeded in 17s total.
+- **Bug caught by live Render test & fixed**:
+  - `POST /api/orders/{id}/cancel` returned an empty 500 body on Postgres because `cancel_order` combined `joinedload(Order.items, Order.status_history)` (LEFT OUTER JOIN) with `.with_for_update()`. Postgres forbids `FOR UPDATE` on the nullable side of an outer join; SQLite unit tests had ignored `.with_for_update()`.
+  - Fixed `backend/app/commerce/service.py` to lock only the `orders` row first, then eager-load relations for serialization. Added `test_pg_cancel_order_with_row_lock` regression test on the Neon test branch (`6 passed in 36.52s`).
+- **Generated (`web/`)**:
+  - Next.js 15 App Router + React 19 + TypeScript + Tailwind v4 app (`package.json`, `tsconfig.json`, `next.config.ts`, `postcss.config.mjs`, `web/.env.example`, `src/lib/{types,api}.ts`, `src/components/{AuthScreen,ProfileModal,ToolTracePanel,CartPanel,OrderTimeline,OrdersDrawer,GenieWorkspace}.tsx`, `src/app/{layout,globals,page}.tsx`).
+  - Features: signup/login, profile editor (incl. custom fail-closed allergens), streaming SSE chat, active conversation constraint badges, collapsible live tool-call trace, live cart panel with qty +/- & remove, explicit Confirm & High-Value (Step 2) buttons, order status timeline (5s polling for active orders), order history drawer, mobile bottom-tab navigation, and safe React-only message formatting (no `dangerouslySetInnerHTML`).
+- **Verification**:
+  - Backend: `test_confirmation_postgres.py` (`6 passed in 36.52s`), `test_commerce.py` (`5 passed in 2.99s`), `ruff check backend` (`All checks passed!`).
+  - Frontend: `npm run typecheck` (`0` errors), `npm run build` (`Compiled successfully`, `/` `15.2 kB`, First Load JS `118 kB`), local `next start` served `200` HTML, Render CORS preflight for `http://localhost:3000` returned `200`.
+  - Note: Playwright happy-path browser E2E test not yet added/run (scheduled after Vercel deploy).
+
+
 
 
 
