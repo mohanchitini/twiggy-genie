@@ -174,6 +174,14 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `backend/tests/test_suggestions.py` (auth, rainy evening Mumbai + cache hit, weather timeout fallback, Jain/closed/allergen exclusion, hard cart `max_total`, all 5 IST time slots).
   - Updated `README.md`.
 
+## 2026-12-26 — Extras Branch: Read-Only `/ops` Dashboard
+- **Generated** (on branch `extras`, zero changes to `main` or prod DB):
+  - `backend/app/ops/{service,router}.py` (admin-auth `GET /api/ops/summary` + `/stream`, public aggregate-only `GET /api/ops/demo/summary` + `/demo/stream` with zero PII/tokens/IDs/raw args).
+  - `backend/tests/test_ops.py` (401/403/200 admin auth tests + strict zero-PII/zero-token demo view & SSE tests).
+  - `web/src/app/ops/page.tsx` (live SSE demo view + optional admin login).
+- **Verification**: `81 passed in 30.59s`, `ruff`: `All checks passed!`, `tsc`: `0` errors, `next build`: compiled (`/ops` `8.54 kB`).
+
+
 
 
 
