@@ -23,6 +23,7 @@ from app.commerce.service import (
     track_order,
     view_cart,
 )
+from app.commerce.suggestions import get_contextual_suggestions
 from app.db import get_db
 from app.models import User
 
@@ -182,6 +183,15 @@ def api_place_order(
         )
     except CommerceError as exc:
         raise _handle_error(exc) from exc
+
+
+@router.get("/suggestions")
+def api_suggestions(
+    limit: int = Query(default=3, ge=1, le=3),
+    user: User = Depends(get_current_user),  # noqa: B008
+    session: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    return get_contextual_suggestions(session, user, limit=limit)
 
 
 @router.get("/orders/usual")

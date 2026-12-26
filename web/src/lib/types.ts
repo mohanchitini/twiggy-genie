@@ -242,3 +242,35 @@ export interface UsualOrderResponse {
   estimated_total?: number;
   can_reorder?: boolean;
 }
+
+export interface SuggestionItem {
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price: number;
+  spice_level: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  allergens: string[];
+  rating: number;
+  eta_minutes: number;
+}
+
+export interface SuggestionsResponse {
+  reason: string;
+  time_slot: string;
+  weather_used: boolean;
+  weather: {
+    condition: "rainy" | "cool" | "hot" | "pleasant";
+    temperature_c: number | null;
+    precipitation_mm: number;
+    weather_code: number | null;
+  } | null;
+  city: string;
+  effective_diet: DietType;
+  excluded_allergens: string[];
+  max_price_applied: number | null;
+  suggestions: SuggestionItem[];
+}

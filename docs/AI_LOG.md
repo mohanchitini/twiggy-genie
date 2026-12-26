@@ -166,6 +166,15 @@ Running log of what AI generated, what broke, and how it was fixed.
 - **Generated**: `get_usual_order()` in `backend/app/commerce/service.py` + `GET /api/orders/usual` (before `/orders/{order_id}`) re-checking live allergens, diet, and open status via existing `evaluate_dish_safety` & `ensure_restaurant_open`. Added `backend/tests/test_usual.py` and the safe "Your usual" reorder card in `web/src/components/GenieWorkspace.tsx` (adds safe items through `POST /api/cart/items`, never skips preview/confirmation).
 - **What broke & fixed**: an initial `edit_file` target matched both `place_order` and `cancel_order`, temporarily duplicating `get_usual_order`; removed the duplicate copy cleanly and wrapped the >100-char line.
 
+## 2026-12-26 — Bonus: Time-of-Day & Weather Suggestions
+- **Safety tag**: Created git tag `submit-ready` on commit `a08e11f` before adding this feature.
+- **Generated**:
+  - `backend/app/commerce/suggestions.py` (`GET /api/suggestions`): IST time-of-day classifier + Open-Meteo weather fetcher (no API key, `3s` timeout, 10-min per-city in-memory cache, falls back cleanly to time-only on any failure). Picks up to 3 distinct real dataset dishes through existing `search_restaurants` / `get_menu` (respecting diet, allergens, budget, and closed restaurants). Zero guardrail, confirmation, auth, or MCP changes.
+  - Compact Suggestions card in `web/src/components/GenieWorkspace.tsx` (`+ Add` goes to cart → preview → confirmation).
+  - `backend/tests/test_suggestions.py` (auth, rainy evening Mumbai + cache hit, weather timeout fallback, Jain/closed/allergen exclusion, hard cart `max_total`, all 5 IST time slots).
+  - Updated `README.md`.
+
+
 
 
 

@@ -8,6 +8,7 @@ import type {
   PreviewData,
   Profile,
   StreamEvent,
+  SuggestionsResponse,
   UsualOrderResponse,
 } from "./types";
 
@@ -184,6 +185,10 @@ export function fetchUsualOrder(
 ): Promise<UsualOrderResponse> {
   const qs = restaurant ? `?restaurant=${encodeURIComponent(restaurant)}` : "";
   return requestJson<UsualOrderResponse>(`/api/orders/usual${qs}`, token);
+}
+
+export function fetchSuggestions(token: string): Promise<SuggestionsResponse> {
+  return requestJson<SuggestionsResponse>("/api/suggestions", token);
 }
 
 export function cancelOrder(token: string, orderId: string): Promise<Order> {

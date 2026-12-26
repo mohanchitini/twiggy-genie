@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  CloudRain,
   Flame,
   History,
   Loader2,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Sun,
   Terminal,
   User as UserIcon,
   Volume2,
@@ -31,6 +33,7 @@ import {
   fetchProfile,
   fetchSessionDetail,
   fetchSessions,
+  fetchSuggestions,
   fetchUsualOrder,
   getStoredToken,
   logout,
@@ -51,6 +54,7 @@ import type {
   Profile,
   SessionConstraints,
   StreamEvent,
+  SuggestionsResponse,
   ToolTraceEntry,
   UsualOrderResponse,
 } from "@/lib/types";
@@ -154,6 +158,9 @@ export default function GenieWorkspace() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [usual, setUsual] = useState<UsualOrderResponse | null>(null);
+  const [suggestions, setSuggestions] = useState<SuggestionsResponse | null>(
+    null,
+  );
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -278,18 +285,21 @@ export default function GenieWorkspace() {
   }, [messages, pendingConf, sending, scrollToBottom]);
 
   const hydrateUserData = useCallback(async (authToken: string) => {
-    const [prof, cartData, orderList, sessionList, usualData] = await Promise.all([
-      fetchProfile(authToken),
-      fetchCart(authToken),
-      fetchOrders(authToken),
-      fetchSessions(authToken),
-      fetchUsualOrder(authToken).catch(() => null),
-    ]);
+    const [prof, cartData, orderList, sessionList, usualData, suggData] =
+      await Promise.all([
+        fetchProfile(authToken),
+        fetchCart(authToken),
+        fetchOrders(authToken),
+        fetchSessions(authToken),
+        fetchUsualOrder(authToken).catch(() => null),
+        fetchSuggestions(authToken).catch(() => null),
+      ]);
     setProfile(prof);
     setCart(cartData);
     setOrders(orderList);
     setSessions(sessionList);
     setUsual(usualData);
+    setSuggestions(suggData);
     const firstActive = orderList.find(
       (o) => !TERMINAL_ORDER_STATUSES.has(o.status),
     );
@@ -398,6 +408,7 @@ export default function GenieWorkspace() {
     setOrders([]);
     setActiveOrder(null);
     setUsual(null);
+    setSuggestions(null);
     setSessionConstraints(null);
   };
 
@@ -703,6 +714,27 @@ export default function GenieWorkspace() {
     }
   };
 
+  const handleAddSuggestion = async (dishId: string) => {
+    if (!token || cartBusy || sending) return;
+    setCartBusy(true);
+    setToastError(null);
+    try {
+      const updated = await updateCartItem(token, dishId, 1);
+      setCart(updated);
+      setPendingConf(null);
+      setRightTab("cart");
+      setMobileView("cart");
+    } catch (err) {
+      setToastError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not add suggested dish to cart.",
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
   const handleReorderUsual = async () => {
     if (!token || !usual?.can_reorder || !usual.items_safe?.length) return;
     setCartBusy(true);
@@ -920,6 +952,66 @@ export default function GenieWorkspace() {
                       </button>
                     ))}
                   </div>
+                  {suggestions && suggestions.suggestions.length > 0 && (
+                    <div className="mx-auto mt-6 max-w-xl rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left shadow-2xs">
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          {suggestions.weather?.condition === "rainy" ? (
+                            <CloudRain className="h-4 w-4 text-[var(--accent)]" />
+                          ) : suggestions.weather?.condition === "hot" ? (
+                            <Sun className="h-4 w-4 text-[var(--accent)]" />
+                          ) : (
+                            <Clock className="h-4 w-4 text-[var(--accent)]" />
+                          )}
+                          <span className="text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
+                            {suggestions.reason}
+                          </span>
+                        </div>
+                        {suggestions.weather?.temperature_c != null && (
+                          <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+                            {Math.round(suggestions.weather.temperature_c)}°C
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        {suggestions.suggestions.map((dish) => (
+                          <div
+                            key={dish.dish_id}
+                            className="flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2.5"
+                          >
+                            <div>
+                              <div className="text-xs font-bold leading-snug line-clamp-2">
+                                {dish.name}
+                              </div>
+                              <div className="mt-0.5 truncate text-[10px] text-[var(--ink-muted)]">
+                                {dish.restaurant_name} · ~{dish.eta_minutes}m
+                              </div>
+                            </div>
+                            <div className="mt-2 flex items-center justify-between gap-1">
+                              <span className="text-xs font-extrabold">
+                                ₹{dish.price}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={cartBusy || sending}
+                                onClick={() => handleAddSuggestion(dish.dish_id)}
+                                className="rounded-lg bg-[#1C1917] px-2 py-1 text-[10px] font-bold text-white hover:bg-[#292524] disabled:opacity-50"
+                              >
+                                + Add
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+                        Filtered by your {suggestions.effective_diet} diet
+                        {suggestions.excluded_allergens.length > 0
+                          ? ` & no ${suggestions.excluded_allergens.join(", ")}`
+                          : ""}
+                        . Adding goes to your cart for preview &amp; confirmation.
+                      </p>
+                    </div>
+                  )}
                   {usual?.found && usual.restaurant && (
                     <div className="mx-auto mt-6 max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left shadow-2xs">
                       <div className="flex items-start justify-between gap-2">
@@ -1342,7 +1434,12 @@ export default function GenieWorkspace() {
           onUpdated={async (updatedProfile) => {
             setProfile(updatedProfile);
             if (token) {
-              setUsual(await fetchUsualOrder(token).catch(() => null));
+              const [u, sg] = await Promise.all([
+                fetchUsualOrder(token).catch(() => null),
+                fetchSuggestions(token).catch(() => null),
+              ]);
+              setUsual(u);
+              setSuggestions(sg);
             }
           }}
         />
