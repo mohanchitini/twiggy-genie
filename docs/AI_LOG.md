@@ -174,6 +174,12 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `backend/tests/test_suggestions.py` (auth, rainy evening Mumbai + cache hit, weather timeout fallback, Jain/closed/allergen exclusion, hard cart `max_total`, all 5 IST time slots).
   - Updated `README.md`.
 
+## 2026-12-26 — Extras Branch: Read-Only `/ops` Dashboard
+- **Generated** (on branch `extras`, zero changes to `main` or prod DB):
+  - `backend/app/ops/{service,router}.py` (admin-auth `GET /api/ops/summary` + `/stream`, public aggregate-only `GET /api/ops/demo/summary` + `/demo/stream` with zero PII/tokens/IDs/raw args).
+  - `backend/tests/test_ops.py` (401/403/200 admin auth tests + strict zero-PII/zero-token demo view & SSE tests).
+  - `web/src/app/ops/page.tsx` (live SSE demo view + optional admin login).
+- **Verification**: `81 passed in 30.59s`, `ruff`: `All checks passed!`, `tsc`: `0` errors, `next build`: compiled (`/ops` `8.54 kB`).
 
 
 
@@ -188,3 +194,18 @@ Running log of what AI generated, what broke, and how it was fixed.
 
 
 
+
+
+
+## 2026-12-26 — Extras Branch: Group Orders
+- **Generated** (on branch `extras`, zero changes to `main` or production DB):
+  - Additive Alembic migration `backend/alembic/versions/0002_group_orders.py` and ORM models (`GroupCart`, `GroupMember`, `GroupCartItem`) in `backend/app/models.py`.
+  - `backend/app/commerce/group_service.py` & `group_router.py` (`/api/groups`): expiring SHA-256-hashed share links, scoped read-only guest menu lookup (`GET /api/groups/share/{token}/menu`), guest join with diet & allergens, per-member guardrail checks via `evaluate_dish_safety`, host-only preview/place with `SELECT ... FOR UPDATE` row locking and high-value confirmation (`> ₹2,000`), and `(for Name)` labels in `order_items`. Wired into `backend/app/main.py` without modifying existing auth, confirmation, guardrail, or 8-tool MCP contracts.
+  - Frontend pages `web/src/app/group/page.tsx` (host create/share/preview/confirm) and `web/src/app/group/[token]/page.tsx` (guest join, menu browse/add, no preview/place controls), plus compact `/group` and `/ops` links in `web/src/components/GenieWorkspace.tsx`.
+  - Postgres tests `backend/tests/test_group_orders.py` run on Neon test branch (`TEST_DATABASE_URL`): additive tables, expired links, per-guest allergen blocks, host-only preview/place, Jain diet re-check, stale confirmation, closed restaurant re-check, and high-value double confirmation.
+- **What broke & fixed**:
+  1. `ruff` flagged import order in `0002_group_orders.py` and 2 long lines in `models.py` — fixed.
+  2. `test_pg_group_per_guest_allergens_host_only_and_rechecks` caught a real SQLAlchemy `expire_on_commit=False` identity-map bug where reloading `GroupCart` after `commit()` returned stale `members`/`items` — fixed by calling `session.expire(group)` and `.execution_options(populate_existing=True)` in `create_group_cart`, `join_group_cart`, and `add_group_item`.
+  3. Updated `test_migration_creates_core_tables_without_group_carts` to assert `0001_initial_schema` excludes group tables while `head` (`0002_group_orders`) adds them additively.
+  4. Tightened `test_group_orders.py` to add an item before closing `R001` (explicitly asserting `RESTAURANT_CLOSED`) and explicitly assert `HIGH_VALUE_CONFIRMATION_REQUIRED` when `confirm_high_value=False` on orders over ₹2,000.
+- **Verification**: Full backend suite: 88 passed + 2 fixed and re-run (`11 passed in 64.72s`, so **90/90 passing** incl. Neon test branch); `ruff check backend evals/run.py`: `All checks passed!`; `web` `npm run typecheck` & `npm run build`: succeeded (`/group` `5.5 kB`, `/group/[token]` `5.46 kB`, `/ops` `4.41 kB`).

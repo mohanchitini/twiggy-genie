@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
@@ -21,6 +23,7 @@ import {
   Sun,
   Terminal,
   User as UserIcon,
+  Users,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -831,6 +834,22 @@ export default function GenieWorkspace() {
               </span>
             </button>
           )}
+          <Link
+            href="/group"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-xs font-semibold hover:bg-[var(--surface-muted)]"
+            title="Group orders"
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Group</span>
+          </Link>
+          <Link
+            href="/ops"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-xs font-semibold hover:bg-[var(--surface-muted)]"
+            title="Live ops dashboard"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Ops</span>
+          </Link>
           <button
             type="button"
             onClick={() => setShowOrdersDrawer(true)}

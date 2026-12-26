@@ -58,7 +58,8 @@ def test_migration_creates_core_tables_without_group_carts(tmp_path: Path) -> No
     db_file = tmp_path / "migration.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
     cfg = _alembic_config(db_url)
-    command.upgrade(cfg, "head")
+    # 0001_initial_schema keeps group tables out; 0002_group_orders adds them additively.
+    command.upgrade(cfg, "0001_initial_schema")
 
     engine = create_engine(db_url)
     try:
@@ -85,6 +86,16 @@ def test_migration_creates_core_tables_without_group_carts(tmp_path: Path) -> No
     assert expected.issubset(tables)
     assert "group_carts" not in tables
     assert "group_members" not in tables
+
+    # Upgrade to head adds group order tables additively
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    try:
+        head_tables = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert expected.issubset(head_tables)
+    assert {"group_carts", "group_members", "group_cart_items"}.issubset(head_tables)
 
     # Verify downgrade also runs cleanly
     command.downgrade(cfg, "base")
