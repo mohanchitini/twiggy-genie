@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.router import router as chat_router
 from app.auth.router import router as auth_router
+from app.commerce.group_router import router as group_router
 from app.commerce.router import router as commerce_router
 from app.commerce.simulator import simulator_controller
 from app.config import get_settings
@@ -85,6 +86,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(commerce_router)
+    app.include_router(group_router)
     app.include_router(chat_router)
     app.include_router(realtime_router)
     app.include_router(ops_router)

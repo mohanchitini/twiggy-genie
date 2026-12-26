@@ -434,3 +434,101 @@ class Event(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+
+
+# ---------------------------------------------------------------------------
+# Group orders (additive tables introduced in migration 0002_group_orders)
+# ---------------------------------------------------------------------------
+
+GROUP_STATUS_VALUES = ("OPEN", "PLACED", "CLOSED", "EXPIRED")
+
+
+class GroupCart(Base):
+    __tablename__ = "group_carts"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('OPEN', 'PLACED', 'CLOSED', 'EXPIRED')",
+            name="valid_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grp"))
+    host_user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    share_token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    restaurant_id: Mapped[str | None] = mapped_column(
+        String(16), ForeignKey("restaurants.id"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="OPEN", index=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    order_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("orders.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    members: Mapped[list[GroupMember]] = relationship(
+        back_populates="group_cart", cascade="all, delete-orphan"
+    )
+    items: Mapped[list[GroupCartItem]] = relationship(
+        back_populates="group_cart", cascade="all, delete-orphan"
+    )
+
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+    __table_args__ = (
+        CheckConstraint(
+            "diet IN ('veg', 'jain', 'eggetarian', 'nonveg')",
+            name="valid_diet",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("gm"))
+    group_cart_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("group_carts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    guest_token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    display_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    diet: Mapped[str] = mapped_column(String(20), nullable=False, default="veg")
+    allergens: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    is_host: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    group_cart: Mapped[GroupCart] = relationship(back_populates="members")
+
+
+class GroupCartItem(Base):
+    __tablename__ = "group_cart_items"
+    __table_args__ = (
+        UniqueConstraint("group_cart_id", "member_id", "dish_id", name="group_member_dish"),
+        CheckConstraint("quantity > 0", name="positive_quantity"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("gci"))
+    group_cart_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("group_carts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    member_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("group_members.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dish_id: Mapped[str] = mapped_column(String(16), ForeignKey("dishes.id"), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    group_cart: Mapped[GroupCart] = relationship(back_populates="items")
+    member: Mapped[GroupMember] = relationship()
+    dish: Mapped[Dish] = relationship()
+
