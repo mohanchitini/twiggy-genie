@@ -131,6 +131,11 @@ Running log of what AI generated, what broke, and how it was fixed.
   - Frontend: `npm run typecheck` (`0` errors), `npm run build` (`Compiled successfully`, `/` `15.2 kB`, First Load JS `118 kB`), local `next start` served `200` HTML, Render CORS preflight for `http://localhost:3000` returned `200`.
   - Note: Playwright happy-path browser E2E test not yet added/run (scheduled after Vercel deploy).
 
+## 2026-12-26 — Vercel Font Build Fix (`web/`)
+- **What broke**: Vercel build failed in `next/font/google` (`Cannot read properties of null (reading '1')`) for `Plus_Jakarta_Sans`.
+- **How it was fixed**: Removed all `next/font/google` imports from `web/src/app/layout.tsx`, installed exact pinned `@fontsource-variable/plus-jakarta-sans@6.0.0` and `@fontsource-variable/jetbrains-mono@6.0.0`, imported them directly in `layout.tsx`, and defined `--font-sans` / `--font-mono` in `web/src/app/globals.css` using `'Plus Jakarta Sans Variable'` and `'JetBrains Mono Variable'`.
+
+
 
 
 
