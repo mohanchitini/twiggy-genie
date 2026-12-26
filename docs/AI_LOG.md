@@ -152,6 +152,10 @@ Running log of what AI generated, what broke, and how it was fixed.
   - `web/src/components/GenieWorkspace.tsx`: added browser `SpeechRecognition` (`en-IN`) mic button populating the input box for review before send, hidden gracefully with a fallback note on unsupported browsers, plus an optional **Read aloud** `speechSynthesis` toggle (`en-IN`, off by default). Speech never skips confirmation.
   - Updated `README.md` with Voice & Hinglish instructions.
 
+## 2026-12-26 — Vercel Rewrites for `/mcp`, `/api/eval/token`, and `/health`
+- **Generated**: updated `web/next.config.ts` with Next.js `rewrites()` proxying `/mcp`, `/api/eval/token`, and `/health` to `BACKEND_PROXY_URL || NEXT_PUBLIC_API_URL || https://twiggy-genie-api-ai57.onrender.com` so judges can hit either the Render or Vercel domain seamlessly.
+
+
 
 
 
