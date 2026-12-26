@@ -17,11 +17,21 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_token";
+const ADMIN_TOKEN_STORAGE_KEY = "twiggy_ops_admin_token";
+
+function clearLegacyLocalKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
+  clearLegacyLocalKey(TOKEN_STORAGE_KEY);
   try {
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
   } catch {
     return null;
   }
@@ -29,9 +39,31 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string | null): void {
   if (typeof window === "undefined") return;
+  clearLegacyLocalKey(TOKEN_STORAGE_KEY);
   try {
-    if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (token) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getStoredAdminToken(): string | null {
+  if (typeof window === "undefined") return null;
+  clearLegacyLocalKey(ADMIN_TOKEN_STORAGE_KEY);
+  try {
+    return window.sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAdminToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  clearLegacyLocalKey(ADMIN_TOKEN_STORAGE_KEY);
+  try {
+    if (token) window.sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }

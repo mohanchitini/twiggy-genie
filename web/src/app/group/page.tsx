@@ -120,10 +120,11 @@ export default function GroupHostPage() {
     try {
       const savedShares = localStorage.getItem("twiggy_group_shares");
       if (savedShares) setShareTokens(JSON.parse(savedShares));
-      const savedMem = localStorage.getItem("twiggy_group_host_tokens");
+      localStorage.removeItem("twiggy_group_host_tokens");
+      const savedMem = sessionStorage.getItem("twiggy_group_host_tokens");
       if (savedMem) setHostMemberTokens(JSON.parse(savedMem));
     } catch {
-      // Ignore corrupt localStorage entries.
+      // Ignore corrupt storage entries.
     }
     setBooted(true);
   }, []);
@@ -183,7 +184,12 @@ export default function GroupHostPage() {
       setShareTokens(nextShares);
       setHostMemberTokens(nextMem);
       localStorage.setItem("twiggy_group_shares", JSON.stringify(nextShares));
-      localStorage.setItem("twiggy_group_host_tokens", JSON.stringify(nextMem));
+      try {
+        localStorage.removeItem("twiggy_group_host_tokens");
+        sessionStorage.setItem("twiggy_group_host_tokens", JSON.stringify(nextMem));
+      } catch {
+        // Ignore storage errors.
+      }
       setRestaurantId("");
       setNotice("Group order created. Copy the share link below for your guests.");
       await loadGroups(token);

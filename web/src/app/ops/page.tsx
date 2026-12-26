@@ -11,7 +11,12 @@ import {
   Timer,
   Wrench,
 } from "lucide-react";
-import { API_BASE_URL, login } from "@/lib/api";
+import {
+  API_BASE_URL,
+  getStoredAdminToken,
+  login,
+  setStoredAdminToken,
+} from "@/lib/api";
 
 interface OpsSummary {
   mode: "demo" | "admin";
@@ -56,12 +61,19 @@ interface OpsSummary {
 export default function OpsPage() {
   const [summary, setSummary] = useState<OpsSummary | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminBooted, setAdminBooted] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
 
   useEffect(() => {
+    setAdminToken(getStoredAdminToken());
+    setAdminBooted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!adminBooted) return;
     const controller = new AbortController();
     let cancelled = false;
     const url = adminToken
@@ -81,6 +93,7 @@ export default function OpsPage() {
           });
           if (resp.status === 401 || resp.status === 403) {
             setAuthError("Admin access required.");
+            setStoredAdminToken(null);
             setAdminToken(null);
             return;
           }
@@ -115,7 +128,7 @@ export default function OpsPage() {
       cancelled = true;
       controller.abort();
     };
-  }, [adminToken]);
+  }, [adminBooted, adminToken]);
 
   const handleAdminSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,6 +139,7 @@ export default function OpsPage() {
         setAuthError("This account does not have admin privileges.");
         return;
       }
+      setStoredAdminToken(resp.token);
       setAdminToken(resp.token);
       setShowAdminLogin(false);
     } catch {
@@ -173,7 +187,10 @@ export default function OpsPage() {
             {adminToken ? (
               <button
                 type="button"
-                onClick={() => setAdminToken(null)}
+                onClick={() => {
+                  setStoredAdminToken(null);
+                  setAdminToken(null);
+                }}
                 className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--surface-muted)]"
               >
                 Switch to Demo View
