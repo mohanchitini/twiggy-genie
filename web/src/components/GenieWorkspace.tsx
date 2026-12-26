@@ -10,6 +10,8 @@ import {
   Loader2,
   LogOut,
   MessageSquare,
+  Mic,
+  MicOff,
   Plus,
   Send,
   ShieldCheck,
@@ -17,6 +19,8 @@ import {
   Sparkles,
   Terminal,
   User as UserIcon,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   ApiError,
@@ -106,6 +110,28 @@ function renderMessageText(text: string) {
   );
 }
 
+interface MinimalSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => MinimalSpeechRecognition;
+
+function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^[-*]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const TERMINAL_ORDER_STATUSES = new Set(["DELIVERED", "CANCELLED"]);
 
 export default function GenieWorkspace() {
@@ -138,6 +164,105 @@ export default function GenieWorkspace() {
   const [mobileView, setMobileView] = useState<"chat" | "cart" | "trace" | "order">(
     "chat",
   );
+
+  // Voice input (Web Speech API, en-IN) & optional speech synthesis output.
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const recognitionRef = useRef<MinimalSpeechRecognition | null>(null);
+  const speakRepliesRef = useRef(false);
+
+  useEffect(() => {
+    speakRepliesRef.current = speakReplies;
+    if (!speakReplies && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, [speakReplies]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    setSpeechSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+    setTtsSupported("speechSynthesis" in window);
+    return () => {
+      recognitionRef.current?.stop();
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const speakText = useCallback((rawText: string) => {
+    if (
+      !speakRepliesRef.current ||
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window)
+    ) {
+      return;
+    }
+    const clean = stripMarkdownForSpeech(rawText);
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = "en-IN";
+    utterance.rate = 1.0;
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const toggleListening = () => {
+    if (typeof window === "undefined") return;
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) {
+      setSpeechSupported(false);
+      return;
+    }
+    setVoiceNote(null);
+    try {
+      const rec = new Ctor();
+      rec.lang = "en-IN";
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.onresult = (ev) => {
+        let transcript = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          transcript += ev.results[i][0]?.transcript || "";
+        }
+        // Populate input box only so the user can review before sending.
+        setInput(transcript.trim());
+      };
+      rec.onerror = (ev) => {
+        setListening(false);
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          setVoiceNote("Microphone permission denied. Type your order instead.");
+        } else {
+          setVoiceNote("Couldn't hear clearly. Try again or type your order.");
+        }
+      };
+      rec.onend = () => {
+        setListening(false);
+      };
+      recognitionRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+      setVoiceNote("Voice input couldn't start. Type your order instead.");
+    }
+  };
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -407,14 +532,17 @@ export default function GenieWorkspace() {
         });
       } else if (event === "assistant.done") {
         const hasPreview = Boolean(data.has_preview);
-        if (!hasPreview && typeof data.text === "string" && data.text.includes("Order placed")) {
-          setPendingConf(null);
+        if (typeof data.text === "string") {
+          if (!hasPreview && data.text.includes("Order placed")) {
+            setPendingConf(null);
+          }
+          speakText(data.text);
         }
       } else if (event === "error") {
         setToastError(String(data.message || "Something went wrong."));
       }
     },
-    [],
+    [speakText],
   );
 
   const sendMessage = async (textToSend?: string) => {
@@ -581,6 +709,28 @@ export default function GenieWorkspace() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {ttsSupported && (
+            <button
+              type="button"
+              onClick={() => setSpeakReplies((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                speakReplies
+                  ? "border-[var(--accent)] bg-[#FFF1E6] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]"
+              }`}
+              title={speakReplies ? "Mute Genie voice" : "Read replies aloud"}
+              aria-label={speakReplies ? "Mute Genie voice" : "Read replies aloud"}
+            >
+              {speakReplies ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {speakReplies ? "Voice on" : "Read aloud"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowOrdersDrawer(true)}
@@ -871,9 +1021,33 @@ export default function GenieWorkspace() {
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder='Ask Genie… e.g. "spicy veg under ₹300, no peanuts"'
+                placeholder={
+                  listening
+                    ? "Listening (en-IN)… speak now"
+                    : 'Ask Genie… e.g. "spicy veg under ₹300, no peanuts"'
+                }
                 className="flex-1 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-sm outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15"
               />
+              {speechSupported && (
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  disabled={sending}
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition disabled:opacity-50 ${
+                    listening
+                      ? "border-[var(--danger)] bg-[var(--danger-bg)] text-[var(--danger)] animate-pulse"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  }`}
+                  title={listening ? "Stop listening" : "Voice input (en-IN)"}
+                  aria-label={listening ? "Stop listening" : "Voice input"}
+                >
+                  {listening ? (
+                    <MicOff className="h-4 w-4" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={sending || !input.trim()}
@@ -883,6 +1057,15 @@ export default function GenieWorkspace() {
                 <Send className="h-4 w-4" />
               </button>
             </form>
+            {(!speechSupported || voiceNote || listening) && (
+              <p className="mx-auto mt-1.5 max-w-2xl text-[11px] text-[var(--ink-muted)] px-1">
+                {!speechSupported
+                  ? "Voice input isn't supported in this browser — type your order instead."
+                  : voiceNote
+                    ? voiceNote
+                    : "Listening in en-IN. Review the text in the box, then press Send. Voice never skips order confirmation."}
+              </p>
+            )}
           </div>
         </main>
 

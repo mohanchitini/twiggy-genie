@@ -146,6 +146,13 @@ Running log of what AI generated, what broke, and how it was fixed.
   - Intents `#2` and `#29` surfaced `ExceptionGroup` after repeated searches burned the 45s turn budget during Gemini→Groq fallback. Applied a general fix in `orchestrator.py` and `providers.py`: clamp per-call LLM timeout to remaining turn budget, unwrap `BaseExceptionGroup`, log failure reasons cleanly (no secrets), and instruct the model not to repeat identical searches.
   - Local re-run after fix: Intent `#2` moved from **FAIL (`41,889 ms`, `ExceptionGroup`) → PASS (`15,016 ms`, `0` violations)** even with a Gemini 429 retry. `#15` and `#29` remain honest dataset-infeasible failures (0 Biryani in Delhi/Pune).
 
+## 2026-12-26 — Bonus: Voice Ordering (`en-IN`) & Hinglish Replies
+- **Generated**:
+  - `backend/app/agent/orchestrator.py`: added system prompt rule 9 to reply in simple Hinglish when the user writes in Hinglish (zero guardrail or confirmation logic changed).
+  - `web/src/components/GenieWorkspace.tsx`: added browser `SpeechRecognition` (`en-IN`) mic button populating the input box for review before send, hidden gracefully with a fallback note on unsupported browsers, plus an optional **Read aloud** `speechSynthesis` toggle (`en-IN`, off by default). Speech never skips confirmation.
+  - Updated `README.md` with Voice & Hinglish instructions.
+
+
 
 
 
