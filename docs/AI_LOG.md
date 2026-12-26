@@ -135,6 +135,18 @@ Running log of what AI generated, what broke, and how it was fixed.
 - **What broke**: Vercel build failed in `next/font/google` (`Cannot read properties of null (reading '1')`) for `Plus_Jakarta_Sans`.
 - **How it was fixed**: Removed all `next/font/google` imports from `web/src/app/layout.tsx`, installed exact pinned `@fontsource-variable/plus-jakarta-sans@6.0.0` and `@fontsource-variable/jetbrains-mono@6.0.0`, imported them directly in `layout.tsx`, and defined `--font-sans` / `--font-mono` in `web/src/app/globals.css` using `'Plus Jakarta Sans Variable'` and `'JetBrains Mono Variable'`.
 
+## 2026-12-26 — Phase 9: 40-Intent Evals, `ExceptionGroup` Fix, `README.md` & `ARCHITECTURE.md`
+- **Generated**:
+  - `evals/run.py` (fresh eval user per intent, multi-turn confirmation/high-value checks, DB/API-state judging, dataset-infeasible breakdown, retry/backoff + separate 429 tracking, incremental save + `--resume`, exact read-only `events.llm.usage` telemetry lookup).
+  - `ARCHITECTURE.md` and `README.md` (setup, test token curl, MCP Inspector/Claude Desktop/Cursor configs, live Render & Vercel URLs, honest 40-intent eval table, Intent #2 before/after).
+- **Live eval findings (`https://twiggy-genie-api-ai57.onrender.com`)**:
+  - 5-intent smoke (`#1,3,4,5,6`): **5/5 (100%)**, `0` violations, `0` 429s, `$0.006026`.
+  - Full 40-intent live run: **37/40 (92.5%)** (**28/29 = 96.6%** on dataset-feasible intents), **`0` constraint violations**, avg `3.67` tool calls, p50 `6,070 ms` / p95 `41,889 ms`, `1` 429 retry (`0` 429 failures), **`$0.058269`** total (`gemini`: 35, `groq`: 12 fallback activations).
+- **What broke & how it was fixed**:
+  - Intents `#2` and `#29` surfaced `ExceptionGroup` after repeated searches burned the 45s turn budget during Gemini→Groq fallback. Applied a general fix in `orchestrator.py` and `providers.py`: clamp per-call LLM timeout to remaining turn budget, unwrap `BaseExceptionGroup`, log failure reasons cleanly (no secrets), and instruct the model not to repeat identical searches.
+  - Local re-run after fix: Intent `#2` moved from **FAIL (`41,889 ms`, `ExceptionGroup`) → PASS (`15,016 ms`, `0` violations)** even with a Gemini 429 retry. `#15` and `#29` remain honest dataset-infeasible failures (0 Biryani in Delhi/Pune).
+
+
 
 
 

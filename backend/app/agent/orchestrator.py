@@ -47,9 +47,9 @@ a tool result. If a tool blocks an item (allergen, diet, budget, closed restaura
 allergen data), explain why briefly and suggest safe alternatives using the tools.
 6. Some restaurants have duplicate dish names at different prices; distinguish them by dish_id and \
 price when presenting options.
-7. If the requested restaurant or dish does not exist in the user's city, say so honestly and \
-offer the closest safe match from tool results.
-8. Keep replies short, readable, and free of raw JSON dumps.
+7. If the requested restaurant or dish does not exist in the user's city after 1-2 searches, \
+stop searching, say so honestly, and offer the closest safe match from tool results.
+8. Keep replies short, readable, and free of raw JSON dumps. Do not repeat identical searches.
 """
 
 
@@ -497,11 +497,22 @@ class GenieOrchestrator:
                         )
                         break
 
+                    remaining = self.turn_timeout_seconds - elapsed
+                    if remaining <= 2.0:
+                        if preview_payload is not None:
+                            final_text = _format_preview_summary(preview_payload)
+                        else:
+                            final_text = (
+                                "I ran out of time before finishing. "
+                                "Please try a more specific request or check your cart."
+                            )
+                        break
+
                     llm_resp = await self.llm_provider.generate(
                         system_prompt=system_prompt,
                         messages=messages,
                         tools=llm_tools,
-                        timeout_seconds=self.llm_timeout_seconds,
+                        timeout_seconds=min(self.llm_timeout_seconds, max(5.0, remaining)),
                     )
                     _record_llm_usage(
                         self.session_factory,
@@ -604,7 +615,14 @@ class GenieOrchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            err_msg = f"Sorry, I hit an error while talking to the assistant: {type(exc).__name__}."
+            # Unwrap anyio TaskGroup ExceptionGroup to surface the real inner error type.
+            root_exc: BaseException = exc
+            while isinstance(root_exc, BaseExceptionGroup) and root_exc.exceptions:
+                root_exc = root_exc.exceptions[0]
+            err_msg = (
+                "Sorry, I hit an error while talking to the assistant: "
+                f"{type(root_exc).__name__}."
+            )
             yield {
                 "event": "error",
                 "data": {"code": "AGENT_ERROR", "message": err_msg},

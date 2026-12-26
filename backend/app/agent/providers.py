@@ -393,10 +393,11 @@ class FallbackLLMProvider:
             except Exception as exc:
                 last_exc = exc
                 logger.warning(
-                    "LLM primary %s failed (attempt %d): %s",
+                    "LLM primary %s failed (attempt %d): %s: %s",
                     self.primary.name,
                     attempt + 1,
                     type(exc).__name__,
+                    str(exc)[:180],
                 )
                 if attempt < self.max_retries and _is_retryable_error(exc):
                     await asyncio.sleep(self.base_backoff_seconds * (2**attempt))
