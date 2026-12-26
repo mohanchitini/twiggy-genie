@@ -162,6 +162,11 @@ Running log of what AI generated, what broke, and how it was fixed.
 - **Generated**: `backend/app/realtime/router.py` (`GET /api/events/stream`, Bearer-only auth, user-scoped `order.snapshot` / `order.status` events with lazy simulator catch-up and 15s heartbeats) wired into `app/main.py`, `backend/tests/test_realtime.py`, and `streamOrderEvents` in `web/src/lib/api.ts`.
 - Replaced `5s` polling in `web/src/components/GenieWorkspace.tsx` with authenticated SSE + auto-reconnect backoff (zero guardrail/confirmation changes).
 
+## 2026-12-26 — "Your Usual from X" (G2)
+- **Generated**: `get_usual_order()` in `backend/app/commerce/service.py` + `GET /api/orders/usual` (before `/orders/{order_id}`) re-checking live allergens, diet, and open status via existing `evaluate_dish_safety` & `ensure_restaurant_open`. Added `backend/tests/test_usual.py` and the safe "Your usual" reorder card in `web/src/components/GenieWorkspace.tsx` (adds safe items through `POST /api/cart/items`, never skips preview/confirmation).
+- **What broke & fixed**: an initial `edit_file` target matched both `place_order` and `cancel_order`, temporarily duplicating `get_usual_order`; removed the duplicate copy cleanly and wrapped the >100-char line.
+
+
 
 
 

@@ -15,6 +15,7 @@ from app.commerce.service import (
     cancel_order,
     clear_cart,
     get_menu,
+    get_usual_order,
     list_orders,
     place_order,
     preview_order,
@@ -181,6 +182,15 @@ def api_place_order(
         )
     except CommerceError as exc:
         raise _handle_error(exc) from exc
+
+
+@router.get("/orders/usual")
+def api_usual_order(
+    restaurant: str | None = None,
+    user: User = Depends(get_current_user),  # noqa: B008
+    session: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    return get_usual_order(session, user, restaurant_query=restaurant)
 
 
 @router.get("/orders/{order_id}")

@@ -215,3 +215,30 @@ export interface StreamEvent {
   event: string;
   data: Record<string, unknown>;
 }
+
+export interface UsualOrderItem {
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price?: number;
+  line_total?: number;
+  reason?: {
+    code: string;
+    message: string;
+    suggested_next_step?: string;
+  };
+}
+
+export interface UsualOrderResponse {
+  found: boolean;
+  message?: string;
+  restaurant?: RestaurantSummary;
+  order_count?: number;
+  last_ordered_at?: string;
+  is_open_for_order?: boolean;
+  closed_reason?: { code: string; message: string } | null;
+  items_safe?: UsualOrderItem[];
+  items_blocked?: UsualOrderItem[];
+  estimated_total?: number;
+  can_reorder?: boolean;
+}

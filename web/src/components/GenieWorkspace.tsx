@@ -31,6 +31,7 @@ import {
   fetchProfile,
   fetchSessionDetail,
   fetchSessions,
+  fetchUsualOrder,
   getStoredToken,
   logout,
   setStoredToken,
@@ -51,6 +52,7 @@ import type {
   SessionConstraints,
   StreamEvent,
   ToolTraceEntry,
+  UsualOrderResponse,
 } from "@/lib/types";
 import AuthScreen from "./AuthScreen";
 import CartPanel from "./CartPanel";
@@ -151,6 +153,7 @@ export default function GenieWorkspace() {
     useState<PendingConfirmationState | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [usual, setUsual] = useState<UsualOrderResponse | null>(null);
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -275,16 +278,18 @@ export default function GenieWorkspace() {
   }, [messages, pendingConf, sending, scrollToBottom]);
 
   const hydrateUserData = useCallback(async (authToken: string) => {
-    const [prof, cartData, orderList, sessionList] = await Promise.all([
+    const [prof, cartData, orderList, sessionList, usualData] = await Promise.all([
       fetchProfile(authToken),
       fetchCart(authToken),
       fetchOrders(authToken),
       fetchSessions(authToken),
+      fetchUsualOrder(authToken).catch(() => null),
     ]);
     setProfile(prof);
     setCart(cartData);
     setOrders(orderList);
     setSessions(sessionList);
+    setUsual(usualData);
     const firstActive = orderList.find(
       (o) => !TERMINAL_ORDER_STATUSES.has(o.status),
     );
@@ -392,6 +397,7 @@ export default function GenieWorkspace() {
     setPendingConf(null);
     setOrders([]);
     setActiveOrder(null);
+    setUsual(null);
     setSessionConstraints(null);
   };
 
@@ -697,6 +703,32 @@ export default function GenieWorkspace() {
     }
   };
 
+  const handleReorderUsual = async () => {
+    if (!token || !usual?.can_reorder || !usual.items_safe?.length) return;
+    setCartBusy(true);
+    setToastError(null);
+    try {
+      let latestCart: CartSnapshot | null = null;
+      for (const item of usual.items_safe) {
+        latestCart = await updateCartItem(token, item.dish_id, item.quantity);
+      }
+      if (latestCart) {
+        setCart(latestCart);
+        setRightTab("cart");
+        setMobileView("cart");
+      }
+      setPendingConf(null);
+    } catch (err) {
+      setToastError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not add usual items to cart.",
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
   const cartItemCount = useMemo(
     () => (cart?.items || []).reduce((sum, item) => sum + item.quantity, 0),
     [cart],
@@ -888,6 +920,65 @@ export default function GenieWorkspace() {
                       </button>
                     ))}
                   </div>
+                  {usual?.found && usual.restaurant && (
+                    <div className="mx-auto mt-6 max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left shadow-2xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                            Your usual ({usual.order_count} past order
+                            {(usual.order_count || 0) === 1 ? "" : "s"})
+                          </div>
+                          <div className="text-sm font-bold">
+                            {usual.restaurant.name}
+                          </div>
+                        </div>
+                        {typeof usual.estimated_total === "number" &&
+                          usual.can_reorder && (
+                            <span className="text-sm font-extrabold">
+                              ₹{usual.estimated_total}
+                            </span>
+                          )}
+                      </div>
+                      {!usual.is_open_for_order && usual.closed_reason && (
+                        <p className="mt-2 text-xs text-[var(--danger)]">
+                          Closed: {usual.closed_reason.message}
+                        </p>
+                      )}
+                      <div className="mt-2 space-y-1 text-xs">
+                        {usual.items_safe?.map((item) => (
+                          <div
+                            key={item.dish_id}
+                            className="flex justify-between text-[var(--ink-muted)]"
+                          >
+                            <span>
+                              {item.quantity}x {item.name} ({item.dish_id})
+                            </span>
+                            <span className="font-semibold text-[var(--ink)]">
+                              ₹{item.line_total}
+                            </span>
+                          </div>
+                        ))}
+                        {usual.items_blocked?.map((item) => (
+                          <div
+                            key={item.dish_id}
+                            className="rounded-lg bg-[var(--danger-bg)] px-2 py-1 text-[11px] text-[var(--danger)]"
+                          >
+                            Blocked: {item.name} — {item.reason?.message}
+                          </div>
+                        ))}
+                      </div>
+                      {usual.can_reorder && (
+                        <button
+                          type="button"
+                          disabled={cartBusy || sending}
+                          onClick={handleReorderUsual}
+                          className="mt-3 w-full rounded-xl bg-[#1C1917] px-3 py-2 text-xs font-bold text-white hover:bg-[#292524] disabled:opacity-50"
+                        >
+                          Add safe items to cart (review before ordering)
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1248,7 +1339,12 @@ export default function GenieWorkspace() {
           token={token}
           profile={profile}
           onClose={() => setShowProfile(false)}
-          onUpdated={setProfile}
+          onUpdated={async (updatedProfile) => {
+            setProfile(updatedProfile);
+            if (token) {
+              setUsual(await fetchUsualOrder(token).catch(() => null));
+            }
+          }}
         />
       )}
 

@@ -28,8 +28,8 @@ Line-by-line check of the implemented codebase against every requirement in `doc
 | ID | Feature | Status | Notes |
 | --- | --- | --- | --- |
 | G1 | Streaming replies with readable tool-call trace | **PASS (partial delta)** | SSE streams `tool.call`, `tool.result`, `cart.updated`, `confirmation.required`, `order.updated` live; `assistant.delta` emits the completed assistant text per turn (not token-by-token). |
-| G2 | Preference memory (`"your usual from X"`) | **GAP → Item 4** | Planned next commit: `GET /api/orders/usual` re-checked against live allergens, diet, and open status. |
-| G3 | Live order tracking pushed over SSE/WebSocket | **GAP → Item 3** | Currently uses `5s` polling in `GenieWorkspace.tsx`. Planned next commit: authenticated `GET /api/events/stream` SSE. |
+| G2 | Preference memory (`"your usual from X"`) | **PASS** | `GET /api/orders/usual` in `backend/app/commerce/router.py` computes most-ordered restaurant & dishes from past non-cancelled orders, re-checks live allergens, diet, and open status (`test_usual.py`), and surfaces a one-click safe reorder card in `GenieWorkspace.tsx`. |
+| G3 | Live order tracking pushed over SSE/WebSocket | **PASS** | `GET /api/events/stream` (`backend/app/realtime/router.py`, Bearer auth only, user-scoped `order.snapshot`/`order.status`, lazy simulator catch-up, 15s heartbeats). Replaced `5s` polling in `GenieWorkspace.tsx` (`test_realtime.py`). |
 | Bonus | Hinglish | **PASS** | Reply rule in `orchestrator.py`; `"haan, kar do"` / `"nahi"` / modifying-word guards in `confirmation.py`. |
 | Bonus | Voice (`en-IN` STT + TTS) | **PASS** | `GenieWorkspace.tsx`: populates input box for review before Send; hidden with fallback note if unsupported; never skips confirmation. |
 | Bonus | Time/weather suggestions, Group orders | **Omitted** | Deliberately deferred per `docs/PLAN.md` (`group_carts` tables not created). |

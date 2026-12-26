@@ -1192,3 +1192,176 @@ def cancel_order(session: Session, user: User, order_id: str) -> dict[str, Any]:
     )
     assert order_loaded is not None
     return _serialize_order(session, order_loaded)
+
+
+def get_usual_order(
+    session: Session,
+    user: User,
+    *,
+    restaurant_query: str | None = None,
+    session_excluded_allergens: list[str] | None = None,
+    session_diet_override: str | None = None,
+    tool_name: str = "usual_order",
+) -> dict[str, Any]:
+    """Compute 'your usual from X' from past non-cancelled orders, re-checked live."""
+    profile = _require_profile(session, user)
+    cart = session.scalar(select(Cart).where(Cart.user_id == user.id))
+    eff_diet, eff_allergens, _ = _effective_constraints(
+        profile,
+        cart,
+        session_excluded_allergens=session_excluded_allergens,
+        session_diet_override=session_diet_override,
+    )
+
+    past_orders = list(
+        session.scalars(
+            select(Order)
+            .options(joinedload(Order.items))
+            .where(Order.user_id == user.id, Order.status != "CANCELLED")
+            .order_by(Order.created_at.desc())
+            .limit(100)
+        ).unique()
+    )
+    if not past_orders:
+        return {
+            "found": False,
+            "message": "No past orders yet — once you place an order, your usual appears here.",
+        }
+
+    needle = (
+        restaurant_query.strip().lower()
+        if restaurant_query and restaurant_query.strip()
+        else None
+    )
+    rest_cache: dict[str, Restaurant] = {}
+    counts: dict[str, list[Order]] = {}
+    for ord_row in past_orders:
+        rest = rest_cache.get(ord_row.restaurant_id)
+        if rest is None:
+            fetched = session.get(Restaurant, ord_row.restaurant_id)
+            if fetched is None:
+                continue
+            rest = fetched
+            rest_cache[ord_row.restaurant_id] = rest
+        if needle and needle != rest.id.lower() and needle not in rest.name.lower():
+            continue
+        counts.setdefault(rest.id, []).append(ord_row)
+
+    if not counts:
+        return {
+            "found": False,
+            "message": f"No past orders matched '{restaurant_query}'.",
+        }
+
+    # Pick the most frequently ordered restaurant (tie-broken by most recent order).
+    chosen_rid, chosen_orders = max(
+        counts.items(),
+        key=lambda kv: (len(kv[1]), _ensure_utc(kv[1][0].created_at)),
+    )
+    rest = rest_cache[chosen_rid]
+    latest_order = chosen_orders[0]
+
+    # Rank dishes by order frequency, preserving latest quantity for each dish.
+    dish_freq: dict[str, int] = {}
+    dish_qty: dict[str, int] = {}
+    for ord_row in chosen_orders:
+        for oi in ord_row.items:
+            dish_freq[oi.dish_id] = dish_freq.get(oi.dish_id, 0) + 1
+            dish_qty.setdefault(oi.dish_id, int(oi.quantity))
+
+    top_dish_ids = [
+        did
+        for did, _ in sorted(dish_freq.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+    ]
+
+    is_open_for_order = True
+    closed_reason: dict[str, Any] | None = None
+    try:
+        ensure_restaurant_open(rest)
+    except CommerceError as exc:
+        is_open_for_order = False
+        closed_reason = exc.to_dict()
+
+    items_safe: list[dict[str, Any]] = []
+    items_blocked: list[dict[str, Any]] = []
+    estimated_total = 0
+    max_prep = 0
+
+    for did in top_dish_ids:
+        dish = session.get(Dish, did)
+        qty = dish_qty[did]
+        if dish is None:
+            items_blocked.append(
+                {
+                    "dish_id": did,
+                    "name": did,
+                    "quantity": qty,
+                    "reason": {
+                        "code": "DISH_NOT_FOUND",
+                        "message": "This dish is no longer on the menu.",
+                    },
+                }
+            )
+            continue
+
+        proj = project_dish_for_agent(dish)
+        try:
+            evaluate_dish_safety(
+                dish,
+                effective_diet=eff_diet,
+                excluded_allergens=eff_allergens,
+                db_session=session,
+                user_id=user.id,
+                tool_name=tool_name,
+            )
+        except GuardrailError as exc:
+            items_blocked.append(
+                {
+                    "dish_id": dish.id,
+                    "name": proj["name"],
+                    "quantity": qty,
+                    "unit_price": int(dish.price),
+                    "reason": exc.to_dict(),
+                }
+            )
+            continue
+
+        line_total = int(dish.price) * qty
+        estimated_total += line_total
+        max_prep = max(max_prep, int(dish.prep_minutes))
+        items_safe.append(
+            {
+                "dish_id": dish.id,
+                "name": proj["name"],
+                "quantity": qty,
+                "unit_price": int(dish.price),
+                "line_total": line_total,
+                "veg_type": dish.veg_type,
+                "jain_friendly": dish.jain_friendly,
+                "spice_level": dish.spice_level,
+            }
+        )
+
+    eta_minutes = (
+        estimate_eta_minutes(max_prep, rest.lat, rest.lng, profile.lat, profile.lng)
+        if items_safe
+        else None
+    )
+    return {
+        "found": True,
+        "restaurant": project_restaurant_for_agent(
+            rest,
+            eta_minutes=eta_minutes,
+            currently_open_by_hours=is_open_by_hours(rest.open_hours),
+        ),
+        "order_count": len(chosen_orders),
+        "last_ordered_at": _ensure_utc(latest_order.created_at).isoformat(),
+        "effective_diet": eff_diet,
+        "excluded_allergens": eff_allergens,
+        "is_open_for_order": is_open_for_order,
+        "closed_reason": closed_reason,
+        "items_safe": items_safe,
+        "items_blocked": items_blocked,
+        "estimated_total": estimated_total,
+        "can_reorder": is_open_for_order and len(items_safe) > 0,
+    }
