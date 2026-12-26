@@ -99,6 +99,7 @@ export default function GroupHostPage() {
   const [booted, setBooted] = useState(false);
 
   const [groups, setGroups] = useState<GroupView[]>([]);
+  const [restaurants, setRestaurants] = useState<GroupRestaurant[]>([]);
   const [ttlMinutes, setTtlMinutes] = useState(60);
   const [restaurantId, setRestaurantId] = useState("");
   const [creating, setCreating] = useState(false);
@@ -149,9 +150,28 @@ export default function GroupHostPage() {
     }
   }, []);
 
+  const loadRestaurants = useCallback(async (authToken: string) => {
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/restaurants?limit=50`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        cache: "no-store",
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { restaurants?: GroupRestaurant[] };
+      if (Array.isArray(data.restaurants)) {
+        setRestaurants(data.restaurants);
+      }
+    } catch {
+      // Keep the empty option so group creation still works if loading fails.
+    }
+  }, []);
+
   useEffect(() => {
-    if (token) void loadGroups(token);
-  }, [token, loadGroups]);
+    if (token) {
+      void loadGroups(token);
+      void loadRestaurants(token);
+    }
+  }, [token, loadGroups, loadRestaurants]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -405,16 +425,25 @@ export default function GroupHostPage() {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">
-                  Restaurant ID (optional)
+                <label
+                  htmlFor="group-restaurant-select"
+                  className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1"
+                >
+                  Restaurant (optional)
                 </label>
-                <input
-                  type="text"
-                  placeholder="e.g. R001"
+                <select
+                  id="group-restaurant-select"
                   value={restaurantId}
                   onChange={(e) => setRestaurantId(e.target.value)}
-                  className="w-36 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-mono-code"
-                />
+                  className="min-w-[220px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
+                >
+                  <option value="">Any restaurant (optional)</option>
+                  {restaurants.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.id})
+                    </option>
+                  ))}
+                </select>
               </div>
               <button
                 type="submit"
