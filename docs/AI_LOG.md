@@ -155,6 +155,10 @@ Running log of what AI generated, what broke, and how it was fixed.
 ## 2026-12-26 — Vercel Rewrites for `/mcp`, `/api/eval/token`, and `/health`
 - **Generated**: updated `web/next.config.ts` with Next.js `rewrites()` proxying `/mcp`, `/api/eval/token`, and `/health` to `BACKEND_PROXY_URL || NEXT_PUBLIC_API_URL || https://twiggy-genie-api-ai57.onrender.com` so judges can hit either the Render or Vercel domain seamlessly.
 
+## 2026-12-26 — Brief & README Compliance Audit
+- **Generated**: `docs/BRIEF_AUDIT.md` checking M1–M6, Required Contract, G1–G3, Bonus, and `README.md` claims against code (explicitly verifying profile `address`, all 4 diets incl. `jain`, and flagging G2/G3 gaps fixed next).
+
+
 
 
 
