@@ -158,6 +158,11 @@ Running log of what AI generated, what broke, and how it was fixed.
 ## 2026-12-26 — Brief & README Compliance Audit
 - **Generated**: `docs/BRIEF_AUDIT.md` checking M1–M6, Required Contract, G1–G3, Bonus, and `README.md` claims against code (explicitly verifying profile `address`, all 4 diets incl. `jain`, and flagging G2/G3 gaps fixed next).
 
+## 2026-12-26 — Authenticated SSE Order Tracking (G3)
+- **Generated**: `backend/app/realtime/router.py` (`GET /api/events/stream`, Bearer-only auth, user-scoped `order.snapshot` / `order.status` events with lazy simulator catch-up and 15s heartbeats) wired into `app/main.py`, `backend/tests/test_realtime.py`, and `streamOrderEvents` in `web/src/lib/api.ts`.
+- Replaced `5s` polling in `web/src/components/GenieWorkspace.tsx` with authenticated SSE + auto-reconnect backoff (zero guardrail/confirmation changes).
+
+
 
 
 

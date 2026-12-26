@@ -27,7 +27,6 @@ import {
   cancelOrder,
   clearCart,
   fetchCart,
-  fetchOrder,
   fetchOrders,
   fetchProfile,
   fetchSessionDetail,
@@ -37,6 +36,7 @@ import {
   setStoredToken,
   streamChatMessage,
   streamConfirmOrder,
+  streamOrderEvents,
   updateCartItem,
 } from "@/lib/api";
 import type {
@@ -306,24 +306,60 @@ export default function GenieWorkspace() {
       .finally(() => setBooting(false));
   }, [hydrateUserData]);
 
-  // Poll active non-terminal order every 5 seconds for live timeline updates.
+  // Authenticated SSE stream for live order updates (replaces 5s polling).
+  const activeOrderId = activeOrder?.order_id ?? null;
+  const activeOrderStatus = activeOrder?.status ?? null;
   useEffect(() => {
-    if (!token || !activeOrder || TERMINAL_ORDER_STATUSES.has(activeOrder.status)) {
-      return;
-    }
-    const timer = window.setInterval(async () => {
-      try {
-        const fresh = await fetchOrder(token, activeOrder.order_id);
-        setActiveOrder(fresh);
-        setOrders((prev) =>
-          prev.map((o) => (o.order_id === fresh.order_id ? fresh : o)),
-        );
-      } catch {
-        // ignore transient poll errors
+    if (!token || !activeOrderId || !activeOrderStatus) return;
+    if (TERMINAL_ORDER_STATUSES.has(activeOrderStatus)) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+    let retryMs = 3000;
+
+    const connect = async () => {
+      while (!cancelled && !controller.signal.aborted) {
+        try {
+          await streamOrderEvents(token, controller.signal, (evt) => {
+            if (evt.event === "order.snapshot") {
+              const incoming = Array.isArray(evt.data.orders)
+                ? (evt.data.orders as Order[])
+                : [];
+              if (incoming.length > 0) {
+                setOrders(incoming);
+                const updated = incoming.find((o) => o.order_id === activeOrderId);
+                if (updated) setActiveOrder(updated);
+              }
+            } else if (evt.event === "order.status") {
+              const ord = evt.data as unknown as Order;
+              if (ord && ord.order_id) {
+                setOrders((prev) => [
+                  ord,
+                  ...prev.filter((o) => o.order_id !== ord.order_id),
+                ]);
+                if (ord.order_id === activeOrderId) {
+                  setActiveOrder(ord);
+                }
+              }
+            }
+          });
+          retryMs = 3000;
+        } catch {
+          if (cancelled || controller.signal.aborted) return;
+          retryMs = Math.min(15000, retryMs * 2);
+        }
+        if (!cancelled && !controller.signal.aborted) {
+          await new Promise((r) => setTimeout(r, retryMs));
+        }
       }
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [token, activeOrder]);
+    };
+
+    void connect();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [token, activeOrderId, activeOrderStatus]);
 
   const handleAuthenticated = async (resp: AuthResponse) => {
     setStoredToken(resp.token);

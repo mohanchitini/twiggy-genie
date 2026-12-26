@@ -298,3 +298,20 @@ export async function streamConfirmOrder(
   );
   await consumeSseResponse(resp, onEvent);
 }
+
+export async function streamOrderEvents(
+  token: string,
+  signal: AbortSignal,
+  onEvent: (evt: StreamEvent) => void,
+): Promise<void> {
+  const resp = await fetch(`${API_BASE_URL}/api/events/stream`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "text/event-stream",
+    },
+    signal,
+    cache: "no-store",
+  });
+  await consumeSseResponse(resp, onEvent);
+}

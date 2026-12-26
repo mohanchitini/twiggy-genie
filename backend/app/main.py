@@ -17,6 +17,7 @@ from app.commerce.simulator import simulator_controller
 from app.config import get_settings
 from app.db import get_session_factory
 from app.mcp_server.server import build_mcp_asgi_app, build_mcp_server
+from app.realtime.router import router as realtime_router
 
 
 def create_app(
@@ -84,6 +85,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(commerce_router)
     app.include_router(chat_router)
+    app.include_router(realtime_router)
 
     # Mount MCP sub-app last at "/" so POST /mcp matches directly with no 307 redirect.
     if mcp_app is not None:
