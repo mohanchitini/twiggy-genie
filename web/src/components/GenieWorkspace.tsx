@@ -173,6 +173,7 @@ export default function GenieWorkspace() {
 
   const [showProfile, setShowProfile] = useState(false);
   const [showOrdersDrawer, setShowOrdersDrawer] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [rightTab, setRightTab] = useState<"cart" | "trace" | "order">("cart");
   const [mobileView, setMobileView] = useState<"chat" | "cart" | "trace" | "order">(
     "chat",
@@ -390,6 +391,17 @@ export default function GenieWorkspace() {
       setBooting(false);
     }
   };
+
+  useEffect(() => {
+    if (!showLogoutConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowLogoutConfirm(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showLogoutConfirm]);
 
   const handleLogout = async () => {
     if (token) {
@@ -875,7 +887,7 @@ export default function GenieWorkspace() {
           </button>
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => setShowLogoutConfirm(true)}
             className="inline-flex items-center justify-center rounded-xl border border-[var(--border)] p-2 text-[var(--ink-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
             title="Sign out"
             aria-label="Sign out"
@@ -1473,6 +1485,48 @@ export default function GenieWorkspace() {
           onCancel={handleCancelOrder}
           onClose={() => setShowOrdersDrawer(false)}
         />
+      )}
+
+      {showLogoutConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+          onClick={() => setShowLogoutConfirm(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="logout-dialog-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
+          >
+            <h2
+              id="logout-dialog-title"
+              className="text-base font-bold text-[var(--ink)]"
+            >
+              Are you sure you want to log out?
+            </h2>
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setShowLogoutConfirm(false)}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-2 text-sm font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)] sm:w-auto"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLogoutConfirm(false);
+                  void handleLogout();
+                }}
+                className="w-full rounded-xl bg-[var(--danger)] px-4 py-2 text-sm font-bold text-white hover:opacity-90 sm:w-auto"
+              >
+                Log out
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
