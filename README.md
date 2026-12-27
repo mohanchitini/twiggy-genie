@@ -140,16 +140,19 @@ Judged strictly from server/database state (`GET /api/orders`, `GET /api/cart`, 
 
 ---
 
-## Voice & Hinglish
+## Features
 
+- **Streaming chat (word-by-word)**: Genie streams replies over SSE (`assistant.delta`) using Gemini and Groq streaming APIs, with automatic retry/fallback deduplication (partial text resets cleanly if a fallback provider takes over). Fixed confirmation and order-placed messages stay whole.
 - **Voice input (`en-IN`)**: Click the **Mic** button beside the chat input (Chrome/Edge/Safari with Web Speech API). Recognized speech appears in the input box so you can review or edit it before clicking **Send**. In browsers without `SpeechRecognition`, the mic is hidden with a short fallback note.
 - **Read aloud**: Toggle **Read aloud** in the top header to hear Genie's replies spoken via browser `speechSynthesis` (`en-IN`, off by default).
 - **Hinglish**: Type (or speak) in Hinglish — e.g. *"ek spicy veg dish 300 ke andar, no peanuts"* — and Genie replies in simple Hinglish. `"haan, kar do"` confirms a preview, `"nahi"` cancels it, and modifying phrases (`"haan par ek hata do"`) update the cart instead.
-- **Voice & Hinglish**: Browser `en-IN` mic input (review before Send) + optional read-aloud toggle; simple Hinglish replies.
 - **Time & weather suggestions**: `GET /api/suggestions` combines IST time of day + cached Open-Meteo weather (3s timeout, falls back to time-only if unavailable) and picks up to 3 dishes via existing `search_restaurants` / `get_menu` guardrails. Adding still goes through cart preview and confirmation.
 - **Your usual from X**: `GET /api/orders/usual` re-checks past orders against live allergens, diet, and open status.
 - **Live SSE order tracking**: `GET /api/events/stream` pushes authenticated, user-scoped order status updates.
-- **Safety**: Voice, Hinglish, suggestions, and usual reorders **never** bypass guardrails or confirmation (orders above ₹2,000 still require double confirmation).
+- **Group orders (`/group`, `/group/[token]`)**: Hosts create an expiring share link (optionally locked to an open restaurant from a dropdown) and guests join with their own diet and allergens. Every item is checked against the member who added it, items show who added them, and only the host can preview and place (with full guardrail re-checks and high-value confirmation above ₹2,000).
+- **Read-only `/ops` dashboard**: Live SSE view of orders by status, tool call counts, error rate, p50/p95 latency, guardrail blocks, and estimated LLM cost. Defaults to a public aggregates-only demo view (no personal data or tokens); admin sign-in unlocks the recent anonymized event feed.
+- **Tab-scoped login**: Auth tokens live in `sessionStorage` (surviving page refresh, cleared when the tab closes); guest group link state stays separate.
+- **Safety**: Voice, Hinglish, suggestions, usual reorders, and group orders **never** bypass guardrails or confirmation (orders above ₹2,000 still require double confirmation).
 
 ---
 
@@ -190,4 +193,4 @@ cd web && npm run typecheck && npm run build
 Built collaboratively with AI coding assistance (full log in [docs/AI_LOG.md](docs/AI_LOG.md)):
 - **Generated**: dataset audit, SQLAlchemy 2 models + Alembic migration + idempotent seed, argon2 auth, fail-closed guardrails, commerce service + simulator, `mcp==2.3.0` server, Gemini/Groq Genie agent, Next.js web app (self-hosted `@fontsource-variable` fonts), 40-intent eval harness, and documentation.
 - **Verified & fixed manually/via real runs**: `mcp==2.3.0` API renames (`MCPServer`, `input_schema`, 2-tuple `streamable_http_client`), Postgres `FOR UPDATE` outer-join bug in `cancel_order` caught on live Render, Vercel `next/font/google` build crash fixed with `@fontsource-variable`, and `ExceptionGroup`/timeout-clamping fix caught by the 40-intent eval.
-- **Key deliberate omissions** (time-boxed for reliable deployed core): `/ops` admin dashboard, Playwright E2E test, and group carts.
+- **Key deliberate omissions**: Playwright E2E test and MCP-exposed group order tools (group orders stay REST + web UI to keep the 8-tool MCP contract unchanged).

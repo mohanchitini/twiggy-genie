@@ -441,3 +441,119 @@ async def test_session_isolation_and_usage_event_logged(live_agent_server) -> No
             )
         )
         assert len(usage_events) == 1
+
+
+class FakeStreamingLLMProvider:
+    """Deterministic streaming LLM provider for testing deltas & mid-stream failures."""
+
+    def __init__(
+        self,
+        steps: list[tuple[list[str], LLMResponse | Exception]],
+        name: str = "stream-fake",
+    ) -> None:
+        self.name = name
+        self.model = f"{name}-model"
+        self._steps: deque[tuple[list[str], LLMResponse | Exception]] = deque(steps)
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+    ) -> LLMResponse:
+        raise AssertionError("Expected generate_stream to be called")
+
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+        on_text_delta=None,
+    ) -> LLMResponse:
+        chunks, outcome = self._steps.popleft()
+        for ch in chunks:
+            if on_text_delta is not None:
+                await on_text_delta(ch)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+@pytest.mark.asyncio
+async def test_streaming_fallback_resets_partial_text_no_duplicates() -> None:
+    events: list[tuple[str, str]] = []
+
+    async def _on_delta(chunk: str) -> None:
+        events.append(("delta", chunk))
+
+    async def _on_reset() -> None:
+        events.append(("reset", ""))
+
+    primary = FakeStreamingLLMProvider(
+        [
+            (["Partial "], RuntimeError("429 RESOURCE_EXHAUSTED")),
+            (["Retry partial "], RuntimeError("429 rate limit")),
+        ],
+        name="gemini",
+    )
+    fallback = FakeStreamingLLMProvider(
+        [(["Fresh ", "from ", "Groq"], _resp(text="Fresh from Groq"))],
+        name="groq",
+    )
+    combo = FallbackLLMProvider(primary, fallback, max_retries=1, base_backoff_seconds=0.01)
+
+    res = await combo.generate_stream(
+        system_prompt="sys",
+        messages=[LLMMessage(role="user", content="hi")],
+        tools=[],
+        timeout_seconds=5.0,
+        on_text_delta=_on_delta,
+        on_text_reset=_on_reset,
+    )
+    assert res.text == "Fresh from Groq"
+    assert events == [
+        ("delta", "Partial "),
+        ("reset", ""),
+        ("delta", "Retry partial "),
+        ("reset", ""),
+        ("delta", "Fresh "),
+        ("delta", "from "),
+        ("delta", "Groq"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_streams_deltas_and_resets_on_fallback(live_agent_server) -> None:
+    base_url, mcp_url, factory = live_agent_server
+    user, tok = _create_user_and_token(
+        base_url, factory, diet="veg", allergens=[], city="Bengaluru"
+    )
+
+    primary = FakeStreamingLLMProvider(
+        [(["Stale "], RuntimeError("503 temporarily unavailable"))],
+        name="gemini",
+    )
+    fallback = FakeStreamingLLMProvider(
+        [(["Hello ", "world!"], _resp(text="Hello world!"))],
+        name="groq",
+    )
+    combo = FallbackLLMProvider(primary, fallback, max_retries=0, base_backoff_seconds=0.01)
+    orch = GenieOrchestrator(session_factory=factory, llm_provider=combo, mcp_url=mcp_url)
+
+    sse_events = await _drain(
+        orch.stream_turn(user=user, bearer_token=tok, session_id=None, user_text="hi")
+    )
+    deltas = [e["data"] for e in sse_events if e["event"] == "assistant.delta"]
+    assert deltas == [
+        {"text": "Stale "},
+        {"text": "", "reset": True},
+        {"text": "Hello "},
+        {"text": "Hello world!"},
+    ]
+    done = next(e for e in sse_events if e["event"] == "assistant.done")
+    assert done["data"]["text"] == "Hello world!"
+

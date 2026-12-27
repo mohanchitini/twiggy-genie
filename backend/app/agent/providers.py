@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -77,6 +78,10 @@ class LLMResponse:
     gemini_raw_content: Any = None
 
 
+StreamDeltaCallback = Callable[[str], Awaitable[None]]
+StreamResetCallback = Callable[[], Awaitable[None]]
+
+
 class LLMProvider(Protocol):
     name: str
     model: str
@@ -120,15 +125,13 @@ class GeminiProvider:
             self._client = genai.Client(api_key=self.api_key)
         return self._client
 
-    async def generate(
+    def _build_request(
         self,
         *,
         system_prompt: str,
         messages: list[LLMMessage],
         tools: list[LLMToolDef],
-        timeout_seconds: float,
-    ) -> LLMResponse:
-        client = self._get_client()
+    ) -> tuple[list[types.Content], types.GenerateContentConfig]:
         contents: list[types.Content] = []
         i = 0
         while i < len(messages):
@@ -190,6 +193,20 @@ class GeminiProvider:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             temperature=0.2,
         )
+        return contents, config
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+    ) -> LLMResponse:
+        client = self._get_client()
+        contents, config = self._build_request(
+            system_prompt=system_prompt, messages=messages, tools=tools
+        )
 
         started = time.monotonic()
         resp = await asyncio.wait_for(
@@ -238,6 +255,76 @@ class GeminiProvider:
             gemini_raw_content=raw_content,
         )
 
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+        on_text_delta: StreamDeltaCallback | None = None,
+    ) -> LLMResponse:
+        client = self._get_client()
+        contents, config = self._build_request(
+            system_prompt=system_prompt, messages=messages, tools=tools
+        )
+
+        started = time.monotonic()
+        text_parts: list[str] = []
+        tool_calls: list[LLMToolCall] = []
+        collected_parts: list[types.Part] = []
+        p_tok = 0
+        c_tok = 0
+
+        async with asyncio.timeout(timeout_seconds):
+            stream = await client.aio.models.generate_content_stream(
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
+            async for chunk in stream:
+                raw_content = chunk.candidates[0].content if chunk.candidates else None
+                if raw_content and raw_content.parts:
+                    for part in raw_content.parts:
+                        collected_parts.append(part)
+                        p_text = getattr(part, "text", None)
+                        if p_text and not getattr(part, "thought", False):
+                            text_parts.append(p_text)
+                            if on_text_delta is not None:
+                                await on_text_delta(p_text)
+                        fc = getattr(part, "function_call", None)
+                        if fc is not None:
+                            tc_id = getattr(fc, "id", None) or f"gem_call_{len(tool_calls)}"
+                            tool_calls.append(
+                                LLMToolCall(
+                                    id=tc_id,
+                                    name=fc.name,
+                                    arguments=dict(fc.args or {}),
+                                )
+                            )
+                usage_meta = getattr(chunk, "usage_metadata", None)
+                if usage_meta is not None:
+                    p_tok = max(p_tok, int(getattr(usage_meta, "prompt_token_count", 0) or 0))
+                    c_tok = max(c_tok, int(getattr(usage_meta, "candidates_token_count", 0) or 0))
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        assembled_raw = (
+            types.Content(role="model", parts=collected_parts) if collected_parts else None
+        )
+        return LLMResponse(
+            text="".join(text_parts).strip(),
+            tool_calls=tool_calls,
+            usage=LLMUsage(
+                provider=self.name,
+                model=self.model,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                latency_ms=latency_ms,
+                estimated_cost_usd=estimate_cost_usd(self.model, p_tok, c_tok),
+            ),
+            gemini_raw_content=assembled_raw,
+        )
+
 
 class GroqProvider:
     """Groq fallback provider built on the official groq 1.x SDK."""
@@ -257,15 +344,13 @@ class GroqProvider:
             self._client = AsyncGroq(api_key=self.api_key)
         return self._client
 
-    async def generate(
+    def _build_kwargs(
         self,
         *,
         system_prompt: str,
         messages: list[LLMMessage],
         tools: list[LLMToolDef],
-        timeout_seconds: float,
-    ) -> LLMResponse:
-        client = self._get_client()
+    ) -> dict[str, Any]:
         oa_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         for msg in messages:
             if msg.role == "user":
@@ -314,6 +399,18 @@ class GroqProvider:
         if oa_tools:
             kwargs["tools"] = oa_tools
             kwargs["tool_choice"] = "auto"
+        return kwargs
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+    ) -> LLMResponse:
+        client = self._get_client()
+        kwargs = self._build_kwargs(system_prompt=system_prompt, messages=messages, tools=tools)
 
         started = time.monotonic()
         resp = await asyncio.wait_for(
@@ -345,6 +442,89 @@ class GroqProvider:
         c_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
         return LLMResponse(
             text=(msg_out.content or "").strip(),
+            tool_calls=tool_calls,
+            usage=LLMUsage(
+                provider=self.name,
+                model=self.model,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                latency_ms=latency_ms,
+                estimated_cost_usd=estimate_cost_usd(self.model, p_tok, c_tok),
+            ),
+        )
+
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+        on_text_delta: StreamDeltaCallback | None = None,
+    ) -> LLMResponse:
+        client = self._get_client()
+        kwargs = self._build_kwargs(system_prompt=system_prompt, messages=messages, tools=tools)
+        kwargs["stream"] = True
+
+        started = time.monotonic()
+        text_parts: list[str] = []
+        tc_acc: dict[int, dict[str, str]] = {}
+        p_tok = 0
+        c_tok = 0
+
+        async with asyncio.timeout(timeout_seconds):
+            stream = await client.chat.completions.create(**kwargs)
+            async for chunk in stream:
+                usage_obj = getattr(chunk, "usage", None)
+                if usage_obj is None and getattr(chunk, "x_groq", None) is not None:
+                    usage_obj = getattr(chunk.x_groq, "usage", None)
+                if usage_obj is not None:
+                    p_tok = max(p_tok, int(getattr(usage_obj, "prompt_tokens", 0) or 0))
+                    c_tok = max(c_tok, int(getattr(usage_obj, "completion_tokens", 0) or 0))
+
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta is None:
+                    continue
+                content = getattr(delta, "content", None)
+                if content:
+                    text_parts.append(content)
+                    if on_text_delta is not None:
+                        await on_text_delta(content)
+                for tc in getattr(delta, "tool_calls", None) or []:
+                    idx = int(getattr(tc, "index", 0) or 0)
+                    slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    if getattr(tc, "id", None):
+                        slot["id"] = str(tc.id)
+                    fn = getattr(tc, "function", None)
+                    if fn is not None:
+                        if getattr(fn, "name", None):
+                            slot["name"] += str(fn.name)
+                        if getattr(fn, "arguments", None):
+                            slot["arguments"] += str(fn.arguments)
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        tool_calls: list[LLMToolCall] = []
+        for idx in sorted(tc_acc):
+            slot = tc_acc[idx]
+            raw_args = slot["arguments"] or "{}"
+            try:
+                parsed_args = json.loads(raw_args)
+                if not isinstance(parsed_args, dict):
+                    parsed_args = {}
+            except json.JSONDecodeError:
+                parsed_args = {}
+            tool_calls.append(
+                LLMToolCall(
+                    id=slot["id"] or f"groq_call_{idx}",
+                    name=slot["name"],
+                    arguments=parsed_args,
+                )
+            )
+
+        return LLMResponse(
+            text="".join(text_parts).strip(),
             tool_calls=tool_calls,
             usage=LLMUsage(
                 provider=self.name,
@@ -412,6 +592,78 @@ class FallbackLLMProvider:
                 tools=tools,
                 timeout_seconds=timeout_seconds,
             )
+
+        assert last_exc is not None
+        raise last_exc
+
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[LLMMessage],
+        tools: list[LLMToolDef],
+        timeout_seconds: float,
+        on_text_delta: StreamDeltaCallback | None = None,
+        on_text_reset: StreamResetCallback | None = None,
+    ) -> LLMResponse:
+        async def _call_provider(
+            provider: LLMProvider,
+            delta_cb: StreamDeltaCallback | None,
+        ) -> LLMResponse:
+            stream_fn = getattr(provider, "generate_stream", None)
+            if callable(stream_fn):
+                return await stream_fn(
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    timeout_seconds=timeout_seconds,
+                    on_text_delta=delta_cb,
+                )
+            return await provider.generate(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                timeout_seconds=timeout_seconds,
+            )
+
+        emitted_any = False
+
+        async def _tracked_delta(chunk: str) -> None:
+            nonlocal emitted_any
+            emitted_any = True
+            if on_text_delta is not None:
+                await on_text_delta(chunk)
+
+        async def _reset_if_needed() -> None:
+            nonlocal emitted_any
+            if emitted_any:
+                emitted_any = False
+                if on_text_reset is not None:
+                    await on_text_reset()
+
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await _call_provider(self.primary, _tracked_delta)
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "LLM primary %s stream failed (attempt %d): %s: %s",
+                    self.primary.name,
+                    attempt + 1,
+                    type(exc).__name__,
+                    str(exc)[:180],
+                )
+                await _reset_if_needed()
+                if attempt < self.max_retries and _is_retryable_error(exc):
+                    await asyncio.sleep(self.base_backoff_seconds * (2**attempt))
+                    continue
+                break
+
+        if self.fallback is not None:
+            await _reset_if_needed()
+            logger.info("Falling back to LLM provider %s (stream)", self.fallback.name)
+            return await _call_provider(self.fallback, _tracked_delta)
 
         assert last_exc is not None
         raise last_exc

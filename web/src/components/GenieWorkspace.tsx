@@ -568,14 +568,16 @@ export default function GenieWorkspace() {
         setRightTab("order");
       } else if (event === "assistant.delta") {
         const text = String(data.text || "");
-        if (!text) return;
+        const reset = Boolean(data.reset);
+        if (!text && !reset) return;
         setMessages((prev) => {
           const exists = prev.find((m) => m.id === streamId);
           if (exists) {
             return prev.map((m) =>
-              m.id === streamId ? { ...m, content: text } : m,
+              m.id === streamId ? { ...m, content: reset ? "" : text } : m,
             );
           }
+          if (reset) return prev;
           return [
             ...prev,
             {

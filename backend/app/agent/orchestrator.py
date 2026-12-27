@@ -486,6 +486,7 @@ class GenieOrchestrator:
         tool_trace: list[dict[str, Any]] = []
         preview_payload: dict[str, Any] | None = None
         final_text = ""
+        final_already_streamed = False
 
         try:
             async with connect_twiggy_mcp(self.mcp_url, bearer_token) as mcp:
@@ -511,12 +512,76 @@ class GenieOrchestrator:
                             )
                         break
 
-                    llm_resp = await self.llm_provider.generate(
-                        system_prompt=system_prompt,
-                        messages=messages,
-                        tools=llm_tools,
-                        timeout_seconds=min(self.llm_timeout_seconds, max(5.0, remaining)),
-                    )
+                    step_timeout = min(self.llm_timeout_seconds, max(5.0, remaining))
+                    stream_fn = getattr(self.llm_provider, "generate_stream", None)
+                    step_streamed_text = ""
+                    step_emitted = False
+
+                    if callable(stream_fn):
+                        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+                        async def _on_delta(chunk: str, q: asyncio.Queue = queue) -> None:
+                            await q.put(("delta", chunk))
+
+                        async def _on_reset(q: asyncio.Queue = queue) -> None:
+                            await q.put(("reset", ""))
+
+                        async def _run_llm(
+                            fn: Any = stream_fn,
+                            t_sec: float = step_timeout,
+                            q: asyncio.Queue = queue,
+                        ) -> None:
+                            try:
+                                resp = await fn(
+                                    system_prompt=system_prompt,
+                                    messages=messages,
+                                    tools=llm_tools,
+                                    timeout_seconds=t_sec,
+                                    on_text_delta=_on_delta,
+                                    on_text_reset=_on_reset,
+                                )
+                                await q.put(("done", resp))
+                            except BaseException as exc:
+                                await q.put(("error", exc))
+
+                        llm_task = asyncio.create_task(_run_llm())
+                        try:
+                            while True:
+                                kind, payload = await queue.get()
+                                if kind == "delta":
+                                    step_streamed_text += str(payload)
+                                    step_emitted = True
+                                    if step_streamed_text:
+                                        yield {
+                                            "event": "assistant.delta",
+                                            "data": {"text": step_streamed_text},
+                                        }
+                                elif kind == "reset":
+                                    step_streamed_text = ""
+                                    yield {
+                                        "event": "assistant.delta",
+                                        "data": {"text": "", "reset": True},
+                                    }
+                                elif kind == "done":
+                                    llm_resp = payload
+                                    break
+                                elif kind == "error":
+                                    raise payload
+                        finally:
+                            if not llm_task.done():
+                                llm_task.cancel()
+                                try:
+                                    await llm_task
+                                except (asyncio.CancelledError, Exception):
+                                    pass
+                    else:
+                        llm_resp = await self.llm_provider.generate(
+                            system_prompt=system_prompt,
+                            messages=messages,
+                            tools=llm_tools,
+                            timeout_seconds=step_timeout,
+                        )
+
                     _record_llm_usage(
                         self.session_factory,
                         user_id=user.id,
@@ -526,7 +591,16 @@ class GenieOrchestrator:
 
                     if not llm_resp.tool_calls:
                         final_text = llm_resp.text
+                        final_already_streamed = (
+                            step_emitted and step_streamed_text.strip() == final_text
+                        )
                         break
+
+                    if step_emitted:
+                        yield {
+                            "event": "assistant.delta",
+                            "data": {"text": "", "reset": True},
+                        }
 
                     messages.append(
                         LLMMessage(
@@ -655,7 +729,8 @@ class GenieOrchestrator:
                 "preview": preview_payload,
             },
         )
-        yield {"event": "assistant.delta", "data": {"text": final_text}}
+        if not final_already_streamed:
+            yield {"event": "assistant.delta", "data": {"text": final_text}}
         yield {
             "event": "assistant.done",
             "data": {
